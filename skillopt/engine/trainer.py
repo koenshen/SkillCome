@@ -638,6 +638,22 @@ class ReflACTTrainer:
         out_root = cfg["out_root"]
         os.makedirs(out_root, exist_ok=True)
 
+        # A restarted process cannot recover the token counters of its predecessor.
+        fresh_run = not os.path.exists(os.path.join(out_root, "config.json"))
+        phase_start = get_token_summary()["_total"]
+        phase_usage = {}
+
+        def record_phase_usage(phase: str) -> None:
+            nonlocal phase_start
+            if fresh_run:
+                current = get_token_summary()["_total"]
+                phase_usage[phase] = {k: v - phase_start[k] for k, v in current.items()}
+                phase_start = current
+                path = os.path.join(out_root, "phase_token_usage.json")
+                with open(path + ".tmp", "w") as f:
+                    json.dump(phase_usage, f, indent=2)
+                os.replace(path + ".tmp", path)
+
         # ── Adapter setup (one-time init) ────────────────────────────
         adapter.setup(cfg)
         dataloader = adapter.get_dataloader()
@@ -2698,6 +2714,7 @@ class ReflACTTrainer:
         )
 
         # ── Final test evaluation (valid_unseen) ─────────────────────────
+        record_phase_usage("train_dev")
         baseline_test_hard = None
         baseline_test_soft = None
         test_hard = None
@@ -2718,6 +2735,7 @@ class ReflACTTrainer:
             print(f"  Test items: {test_n}")
             baseline_test_dir = os.path.join(out_root, "test_eval_baseline")
             baseline_test_results = adapter.rollout(test_env, skill_init, baseline_test_dir)
+            record_phase_usage("test_eval_baseline")
             baseline_test_hard, baseline_test_soft = compute_score(baseline_test_results)
             baseline_buckets = _compute_task_type_buckets(baseline_test_results, task_types)
             print("\n  === Baseline Test Results (S_0) ===")
@@ -2752,6 +2770,7 @@ class ReflACTTrainer:
             print(f"  Test items: {final_test_n}")
             test_dir = os.path.join(out_root, "test_eval")
             test_results = adapter.rollout(final_test_env, best_skill, test_dir)
+            record_phase_usage("test_eval")
             test_hard, test_soft = compute_score(test_results)
             best_buckets = _compute_task_type_buckets(test_results, task_types)
             print("\n  === Best Skill Test Results ===")
