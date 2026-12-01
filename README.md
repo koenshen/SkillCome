@@ -163,3 +163,11 @@ In OpenAI-compatible mode each role's exported output limit takes precedence
 over the requested stage limit, including ranking, reflection and full rewrites.
 Omit a role's limit when using the ordinary training entry point to retain the
 original per-stage budgets.
+
+## Fixed SearchQA run on 2026-12-01 (Asia/Shanghai)
+
+- Runtime commit `baa1464`; CPU output `/mnt/sdd3/xuancheng/searchqa-original-runs/skillcome_deepseek-v4.1-flash-1017-huoshan_L-sfc_20261201_094843`.
+- tmux socket `trivia-evo2-20261126_170926`, session `searchqa-full-skillcome-20261201_094843`.
+- This run uses the repository's own uv environment with CPython 3.11.15, openai 3.24.0 and httpx 0.28.1. To reproduce it from the repository root, run `uv venv --python 3.11.15 .venv` and `uv pip install --python .venv/bin/python -e '.[dev]' 'openai==3.24.0' 'httpx==0.28.1'`.
+- With the six service settings above exported, the session runs `PYTHONUNBUFFERED=1 bash examples/train_searchqa_fixed.sh`. The fixed split contains 400/200/1,400 tasks and the original coverage schedule yields 40 updates. Both roles use `deepseek-v4.1-flash-1017/huoshan_L/sfc`, output budgets of 131072, and 24 question workers.
+- For this fresh run, `phase_token_usage.json` saves training plus development usage before the initial skill test begins; the initial and best skill test deltas are saved after each test completes.
