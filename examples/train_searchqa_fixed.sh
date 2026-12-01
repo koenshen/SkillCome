@@ -3,6 +3,12 @@
 set -euo pipefail
 umask 077
 
+mode=${1:-full}
+if [[ $# -gt 1 || ! $mode =~ ^(full|mild|rho075|rho050)$ ]]; then
+  echo "Usage: $0 [full|mild|rho075|rho050]" >&2
+  exit 2
+fi
+
 : "${OPENAI_COMPATIBLE_BASE_URL:?Set OPENAI_COMPATIBLE_BASE_URL}"
 : "${OPENAI_COMPATIBLE_API_KEY:?Set OPENAI_COMPATIBLE_API_KEY}"
 : "${OPENAI_COMPATIBLE_MODEL:?Set OPENAI_COMPATIBLE_MODEL}"
@@ -38,13 +44,25 @@ export OPENAI_COMPATIBLE_TOKEN_PARAM=max_tokens
 tag=$(printf '%s' "$OPENAI_COMPATIBLE_MODEL" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '-')
 stamp=$(TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)
 out="$runs/skillcome_${tag}_${stamp}"
+if [[ $mode != full ]]; then
+  out="${out}_${mode}"
+fi
 mkdir -p "$runs"
 mkdir "$out"
+git rev-parse HEAD > "$out/code_revision.txt"
 echo "SearchQA output: $out"
+options=(train_size=400 "workers=$SKILLOPT_WORKERS"
+         "max_completion_tokens=$TARGET_OPENAI_COMPATIBLE_MAX_TOKENS"
+         "rewrite_max_completion_tokens=$OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS")
+if [[ $mode != full ]]; then
+  options+=(selection_early_stop=true selection_early_stop_batch=4)
+fi
+case "$mode" in
+  rho075) options+=(train_early_stop=true train_early_stop_rho=0.75) ;;
+  rho050) options+=(train_early_stop=true train_early_stop_rho=0.5) ;;
+esac
 exec "$py" -u scripts/train.py \
   --benchmark searchqa --config configs/group_method/searchqa.yaml \
   --split-dir "$split" --out-root "$out" \
   --target-model "$OPENAI_COMPATIBLE_MODEL" --optimizer-model "$OPENAI_COMPATIBLE_MODEL" \
-  --reasoning '' --cfg-options train_size=400 workers="$SKILLOPT_WORKERS" \
-  max_completion_tokens="$TARGET_OPENAI_COMPATIBLE_MAX_TOKENS" \
-  rewrite_max_completion_tokens="$OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS"
+  --reasoning '' --cfg-options "${options[@]}"

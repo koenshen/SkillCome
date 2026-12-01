@@ -171,3 +171,22 @@ original per-stage budgets.
 - This run uses the repository's own uv environment with CPython 3.11.15, openai 3.24.0 and httpx 0.28.1. To reproduce it from the repository root, run `uv venv --python 3.11.15 .venv` and `uv pip install --python .venv/bin/python -e '.[dev]' 'openai==3.24.0' 'httpx==0.28.1'`.
 - With the six service settings above exported, the session runs `PYTHONUNBUFFERED=1 bash examples/train_searchqa_fixed.sh`. The fixed split contains 400/200/1,400 tasks and the original coverage schedule yields 40 updates. Both roles use `deepseek-v4.1-flash-1017/huoshan_L/sfc`, output budgets of 131072, and 24 question workers.
 - For this fresh run, `phase_token_usage.json` saves training plus development usage before the initial skill test begins; the initial and best skill test deltas are saved after each test completes.
+
+## Fixed SearchQA early-stop modes
+
+The fixed-data launcher accepts one mode. Each run evaluates its initial and final selected skill on the complete held-out test split. The same six service settings, question split, group rollouts, and model budgets apply to every mode.
+
+| Command | Candidate validation | Training |
+|---|---|---|
+| `bash examples/train_searchqa_fixed.sh full` | Full dev | Full 40 steps (default) |
+| `bash examples/train_searchqa_fixed.sh mild` | Hard questions first, batches of four | Full 40 steps |
+| `bash examples/train_searchqa_fixed.sh rho075` | Same as mild | May stop from step 30 |
+| `bash examples/train_searchqa_fixed.sh rho050` | Same as mild | May stop from step 20 |
+
+Candidate EM must strictly improve on the in-place skill. After each batch of four, the candidate is rejected if its observed correct answers plus all unanswered questions cannot exceed that threshold. A rejected partial sheet reports an upper bound to the optimizer. An accepted candidate has complete EM and F1.
+
+Training compares the current candidate's observed dev answers with the latest fully measured reference. Its paired gain `z` is net improvements divided by the square root of the number of changed verdicts. A skip, cache hit, or zero changed verdicts gives zero. Each saved step updates `cusum = max(0, cusum + z - delta)`. Training may stop after three consecutive zero values once it reaches `max(10, ceil(rho * total_steps))`. Both arms use `delta=0.5`; rho varies between arms. The trainer runs its final slow update at the stopping boundary using training evidence and evaluates the resulting deployed text.
+
+A fresh early-stop directory ends in `_mild`, `_rho075`, or `_rho050`. The root `phase_token_usage.json` separates training plus dev (including final slow-update work) from each held-out evaluation.
+
+The API wiring check uses an eight-question diagnostic panel from a completed SkillCome run and two archived training comparisons for a real slow update. With the same environment exported, run `python -m examples.verify_searchqa_stops --source /path/to/completed-skillcome-run --out /path/to/new-check-directory`. It calls the paid model and keeps the test split closed.
