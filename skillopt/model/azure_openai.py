@@ -464,6 +464,19 @@ def _extract_responses_diagnostics(resp: Any, text: str) -> dict[str, Any]:
 
 # ── Core chat function ────────────────────────────────────────────────────────
 
+def _role_output_limit(role: str, requested: int) -> int:
+    """Allow a compatible gateway to override every output budget for one role."""
+    if _role_config(role)["auth_mode"] not in {"openai_compatible", "compat", "openai"}:
+        return requested
+    name = f"{role.upper()}_OPENAI_COMPATIBLE_MAX_TOKENS"
+    raw = os.environ.get(name)
+    if raw is None:
+        return requested
+    if not raw.isascii() or not raw.isdecimal() or int(raw) <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return int(raw)
+
+
 def _chat_token_limit_kwargs(
     client: AzureOpenAI | OpenAI,
     max_completion_tokens: int,
@@ -878,6 +891,7 @@ def chat_optimizer(
     timeout: int | None = None,
 ) -> tuple[str, dict]:
     """Call the optimizer model.  Returns (response_text, usage_dict)."""
+    max_completion_tokens = _role_output_limit("optimizer", max_completion_tokens)
     return _chat_impl(
         get_optimizer_client(), OPTIMIZER_DEPLOYMENT,
         system, user, max_completion_tokens, retries, stage, reasoning_effort, timeout,
@@ -895,6 +909,7 @@ def chat_with_deployment(
     timeout: int | None = None,
 ) -> tuple[str, dict]:
     """Call an arbitrary deployment using the shared Azure client."""
+    max_completion_tokens = _role_output_limit("optimizer", max_completion_tokens)
     return _chat_impl(
         get_optimizer_client(),
         deployment,
@@ -918,6 +933,7 @@ def chat_target(
     timeout: int | None = None,
 ) -> tuple[str, dict]:
     """Call the target model.  Returns (response_text, usage_dict)."""
+    max_completion_tokens = _role_output_limit("target", max_completion_tokens)
     return _chat_impl(
         get_target_client(), TARGET_DEPLOYMENT,
         system, user, max_completion_tokens, retries, stage, reasoning_effort, timeout,
@@ -937,6 +953,7 @@ def chat_optimizer_messages(
     timeout: int | None = None,
 ) -> tuple[Any, dict]:
     """Call the optimizer model with a pre-built chat message list."""
+    max_completion_tokens = _role_output_limit("optimizer", max_completion_tokens)
     return _chat_messages_impl(
         get_optimizer_client(),
         OPTIMIZER_DEPLOYMENT,
@@ -966,6 +983,7 @@ def chat_messages_with_deployment(
     timeout: int | None = None,
 ) -> tuple[Any, dict]:
     """Call an arbitrary deployment with a pre-built chat message list."""
+    max_completion_tokens = _role_output_limit("optimizer", max_completion_tokens)
     return _chat_messages_impl(
         get_optimizer_client(),
         deployment,
@@ -994,6 +1012,7 @@ def chat_target_messages(
     timeout: int | None = None,
 ) -> tuple[Any, dict]:
     """Call the target model with a pre-built chat message list."""
+    max_completion_tokens = _role_output_limit("target", max_completion_tokens)
     return _chat_messages_impl(
         get_target_client(),
         TARGET_DEPLOYMENT,

@@ -133,3 +133,33 @@ If you find this repository useful, please cite our paper.
 }
 ```
 
+
+## Fixed SearchQA baseline on CPU
+
+From the repository root, activate a SkillCome environment and export the six
+service settings below. Set the API key in the calling shell.
+
+```bash
+export OPENAI_COMPATIBLE_BASE_URL='https://tokenhub.sensetime.com/v1'
+export OPENAI_COMPATIBLE_MODEL='deepseek-v4.1-flash-1017/huoshan_L/sfc'
+export OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS=131072
+export TARGET_OPENAI_COMPATIBLE_MAX_TOKENS=131072
+export SKILLOPT_WORKERS=24
+# OPENAI_COMPATIBLE_API_KEY must already be exported.
+bash examples/train_searchqa_fixed.sh
+```
+
+The launcher reads the existing 400/200/1,400 train/dev/test split at
+`/mnt/sdd3/xuancheng/code/github/SkillOpt/data/searchqa_split`. The native
+coverage schedule runs 40 updates with 10 training questions and eight rollouts
+per question. It evaluates the initial and dev-best skills on the test set.
+Results are written to a fresh `~/searchqa-original-runs/skillcome_<model>_<timestamp>`
+directory (Asia/Shanghai time). Set `PYTHON_BIN`, `SEARCHQA_SPLIT_DIR` or
+`SEARCHQA_RUNS_ROOT` to select another interpreter, split location or output
+parent directory. The launcher uses the repository’s `.venv/bin/python` if available,
+then the active `python` on PATH.
+
+In OpenAI-compatible mode each role's exported output limit takes precedence
+over the requested stage limit, including ranking, reflection and full rewrites.
+Omit a role's limit when using the ordinary training entry point to retain the
+original per-stage budgets.
