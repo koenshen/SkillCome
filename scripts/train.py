@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from scripts.fixed_splits import check_final_test_ids, register_fixed_splits  # noqa: E402
 from skillopt.config import flatten_config, load_config  # noqa: E402
 from skillopt.engine import ReflACTTrainer  # noqa: E402
 
@@ -28,6 +29,9 @@ ADAPTERS = {
 }
 
 
+QA_BENCHMARKS = {"triviaqa", "hotpotqa"}
+
+
 def adapter_for(name: str, cfg: dict):
     module_name, class_name = ADAPTERS[name].split(":")
     cls = getattr(importlib.import_module(module_name), class_name)
@@ -37,7 +41,7 @@ def adapter_for(name: str, cfg: dict):
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--benchmark", required=True, choices=sorted(ADAPTERS))
+    p.add_argument("--benchmark", required=True, choices=sorted(ADAPTERS.keys() | QA_BENCHMARKS))
     p.add_argument("--config", required=True)
     p.add_argument(
         "--optimizer-model",
@@ -56,11 +60,12 @@ def main() -> int:
     p.add_argument("--cfg-options", nargs="*", default=[])
     args = p.parse_args()
 
+    env_name = "searchqa" if args.benchmark in QA_BENCHMARKS else args.benchmark
     structured = load_config(args.config)
     cfg = flatten_config(structured)
     cfg.update(
         {
-            "env": args.benchmark,
+            "env": env_name,
             "model_backend": "azure_openai",
             "optimizer_model": args.optimizer_model,
             "target_model": args.target_model,
@@ -85,8 +90,17 @@ def main() -> int:
             except ValueError:
                 pass
         cfg[key] = value
-    adapter = adapter_for(args.benchmark, cfg)
-    return 0 if ReflACTTrainer(cfg, adapter).train() is not None else 1
+    test_ids = None
+    if args.benchmark in QA_BENCHMARKS:
+        cfg["benchmark"] = args.benchmark
+        test_ids = register_fixed_splits(args.benchmark, Path(cfg["split_dir"]), Path(cfg["out_root"]))
+    adapter = adapter_for(env_name, cfg)
+    summary = ReflACTTrainer(cfg, adapter).train()
+    if summary is None:
+        return 1
+    if test_ids is not None and cfg["eval_test"] and cfg["test_env_num"] == 0:
+        check_final_test_ids(Path(cfg["out_root"]), test_ids)
+    return 0
 
 
 if __name__ == "__main__":

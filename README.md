@@ -192,3 +192,33 @@ A fresh early-stop directory ends in `_mild`, `_rho075`, or `_rho050`. The root 
 The API wiring check uses an eight-question diagnostic panel from a completed SkillCome run and two archived training comparisons for a real slow update. With the same environment exported, run `python -m examples.verify_searchqa_stops --source /path/to/completed-skillcome-run --out /path/to/new-check-directory`. It calls the paid model and keeps the test split closed.
 
 CPU verification on 2026-12-01 at 16:15 (Asia/Shanghai), implementation `37770cb`. The diagnostic candidate answered one of the first four dev questions correctly, so its upper bound was 5/8 against a measured reference of 7/8. The optimizer produced a nonempty slow-update section using two archived training comparisons. All five API calls returned HTTP 200 with `max_tokens=131072` and `finish_reason=stop`. Usage was 5,789 input tokens and 3,568 output tokens. The output is `/mnt/sdd3/xuancheng/skillcome-api-checks/deepseek-v4.1-flash-1017-huoshan_L-sfc_20261201_161546_276408_dev_slow`; this check has no held-out test score.
+
+## Fixed TriviaQA and HotpotQA
+
+From this repository on the CPU, export the same six DeepSeek settings as for
+fixed SearchQA, including 24 workers and both 131072-token output limits. Examples:
+
+```bash
+bash examples/train_fixed.sh triviaqa full
+bash examples/train_fixed.sh hotpotqa mild
+bash examples/train_fixed.sh triviaqa rho075
+bash examples/train_fixed.sh hotpotqa rho050
+```
+
+Both benchmarks accept all four modes. Each has its own initial skill, run
+directory and pinned train/dev/test files (1,600/200/1,000). SkillCome uses its
+own single-turn QA adapter, original document order, 6,000-character context
+limit, normalized multi-reference EM and token F1. HotpotQA scores the answer.
+Training covers 10 question IDs per update, with 8 rollouts per ID: 160 steps in
+four epochs. `mild` screens candidates in blocks of 4 dev IDs; `rho075` and
+`rho050` also allow training to stop from steps 120 and 80. Testing scores the
+initial and dev-best skills after training. Both test results must contain all
+1,000 unique IDs.
+
+The fixed split defaults to `/mnt/sdd3/xuancheng/code/github/SkillOpt/data/<benchmark>_split`.
+Use `SKILLCOME_SPLIT_DIR` for an identical copy or `SKILLCOME_RUNS_ROOT` for another
+output parent. Full runs use a fresh model- and timestamp-labelled directory
+under `~/<benchmark>-original-runs/`. Each contains the code revision,
+`split_manifest.json`, effective `config.json`, training history, initial
+and final test answers in `test_eval_baseline/` and `test_eval/`, and the
+training-plus-dev LLM usage in `phase_token_usage.json`.
