@@ -5,8 +5,8 @@ umask 077
 
 benchmark=${1:-}
 mode=${2:-full}
-if [[ $# -gt 2 || ! $benchmark =~ ^(searchqa|triviaqa|hotpotqa)$ || ! $mode =~ ^(full|mild|rho075|rho050)$ ]]; then
-  echo "Usage: $0 {searchqa|triviaqa|hotpotqa} [full|mild|rho075|rho050]" >&2
+if [[ $# -gt 2 || ! $benchmark =~ ^(searchqa|triviaqa|hotpotqa|bird)$ || ! $mode =~ ^(full|mild|rho075|rho050)$ ]]; then
+  echo "Usage: $0 {searchqa|triviaqa|hotpotqa|bird} [full|mild|rho075|rho050]" >&2
   exit 2
 fi
 
@@ -61,6 +61,8 @@ options=("workers=$SKILLOPT_WORKERS"
          "rewrite_max_completion_tokens=$OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS")
 if [[ $benchmark == searchqa ]]; then
   options+=(train_size=400)
+elif [[ $benchmark == bird && -n ${BIRD_DB_ROOT:-} ]]; then
+  options+=("db_root=$BIRD_DB_ROOT")
 fi
 if [[ $mode != full ]]; then
   options+=(selection_early_stop=true selection_early_stop_batch=4)

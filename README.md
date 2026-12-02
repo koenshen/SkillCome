@@ -222,3 +222,33 @@ under `~/<benchmark>-original-runs/`. Each contains the code revision,
 `split_manifest.json`, effective `config.json`, training history, initial
 and final test answers in `test_eval_baseline/` and `test_eval/`, and the
 training-plus-dev LLM usage in `phase_token_usage.json`.
+
+## Fixed BIRD
+
+From this SkillCome checkout, use the same DeepSeek configuration as the fixed
+QA runs (24 workers and 131072-token limits). All four commands train the
+original group-relative method with dual memory and epoch-end slow updates:
+
+```bash
+bash examples/train_fixed.sh bird full
+bash examples/train_fixed.sh bird mild
+bash examples/train_fixed.sh bird rho075
+bash examples/train_fixed.sh bird rho050
+```
+
+SkillCome reads the fixed BIRD files (834 train, 200 dev, 500 test) and opens
+the 11 reference SQLite databases read-only. To use a relocated copy, set
+`SKILLCOME_SPLIT_DIR` and `BIRD_DB_ROOT`. The model sees the stored BIRD user
+prompt and current skill. Predictions and reference queries share a 30-second
+execution deadline. Equal sets of result rows score EX=1. Group reflection and
+slow updates have the sampled SQL answers and their execution outcomes as training evidence.
+
+The full budget is 84 updates in four epochs. SkillCome samples ten question
+IDs per update and requests eight answers per ID. Dev screening in the three
+early-stop modes uses single-pass EX, a strict improvement gate, and batches of
+four distinct IDs. The training stop can trigger from step 63 or 42 in the
+two aggressive modes. After training, both the initial skill and the dev-best
+skill answer the fixed 500-question test. Results under `~/bird-original-runs/`
+include `test_eval_baseline/results.jsonl`, `test_eval/results.jsonl`,
+`summary.json` (baseline_test_ex and test_ex), and `phase_token_usage.json`
+(separate training/dev and test LLM tokens).

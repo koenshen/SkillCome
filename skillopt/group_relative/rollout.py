@@ -50,6 +50,15 @@ def classify_rollout_validity(
     if phase in {"timeout", "api_error", "infrastructure_error"}:
         return False, str(row.get("fail_reason") or phase)
 
+    # BIRD's verifier reports model SQL errors separately from an unavailable
+    # verifier. Preserve wrong SQL (including a slow predicted query) as a
+    # scored training failure even if its error message contains "timeout".
+    if row.get("verifier_error"):
+        return False, str(row.get("fail_reason") or "SQL verifier unavailable")
+    if ("verifier_error" in row and row.get("agent_ok") is True
+            and row.get("exec_status") in {"ok", "error", "timeout"}):
+        return True, ""
+
     combined = " ".join(
         str(row.get(key) or "")
         for key in ("fail_reason", "error", "exception")

@@ -47,6 +47,8 @@ _ENV_REGISTRY: dict[str, type] = {}
 
 
 def _register_builtins() -> None:
+    from skillopt.envs.bird.adapter import BirdAdapter
+    _ENV_REGISTRY["bird"] = BirdAdapter
     try:
         from skillopt.envs.alfworld.adapter import ALFWorldAdapter
         _ENV_REGISTRY["alfworld"] = ALFWorldAdapter

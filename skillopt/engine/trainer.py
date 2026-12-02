@@ -648,10 +648,10 @@ class ReflACTTrainer:
         train_stop_cfg = TrainingStopConfig.from_cfg(cfg) if train_es else None
         if train_es and not sel_es:
             raise ValueError("Training early stop requires candidate dev screening")
-        if sel_es and (cfg.get("env") != "searchqa" or cfg.get("gate_metric", "hard") != "hard"
+        if sel_es and (cfg.get("env") not in {"searchqa", "bird"} or cfg.get("gate_metric", "hard") != "hard"
                        or cfg.get("gate_accept_equal", False) or int(cfg.get("selection_eval_repeats", 1)) != 1
                        or screen_batch < 1):
-            raise ValueError("Screening requires single-pass SearchQA with a strict hard-EM gate and positive batch size")
+            raise ValueError("Screening requires single-pass QA or BIRD with a strict binary hard-score gate and positive batch size")
         if not fresh_run:
             with open(os.path.join(out_root, "config.json")) as stream:
                 prior_cfg = json.load(stream)
@@ -3035,6 +3035,8 @@ class ReflACTTrainer:
             "total_wall_time_s": round(total_wall, 1),
             "token_summary": token_summary,
         }
+        if cfg.get("env") == "bird":
+            summary.update(baseline_test_ex=baseline_test_hard, test_ex=test_hard)
         with open(os.path.join(out_root, "summary.json"), "w") as f:
             json.dump(summary, f, indent=2, ensure_ascii=False)
 

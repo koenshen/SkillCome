@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,45 @@ class FixedQATest(unittest.TestCase):
                 self.assertEqual(manifest["benchmark"], benchmark)
                 self.assertEqual(manifest["splits"]["test"]["count"], 2)
 
+    def test_bird_cli_checks_db_before_training_and_verifies_both_test_sheets(self):
+        db_root = self.root / "db"
+        database = db_root / "fixture" / "fixture.sqlite"
+        database.parent.mkdir(parents=True)
+        with sqlite3.connect(database) as db:
+            db.execute("create table T (n integer)")
+        reference = {}
+        for part in ("train", "val", "test"):
+            data = json.dumps([{"id": part, "db_id": "fixture", "SQL": "select count(*) from T",
+                                "question": "How many?", "prompt": "Schema T(n); how many?"}]).encode()
+            (self.data / part / "items.json").write_bytes(data)
+            reference[part] = {"count": 1, "sha256": hashlib.sha256(data).hexdigest()}
+        (self.manifests / "bird.json").write_text(json.dumps(reference))
+        out = self.root / "bird"
+        argv = ["train.py", "--benchmark", "bird", "--config", str(ROOT / "configs/group_method/bird.yaml"),
+                "--target-model", "offline", "--split-dir", str(self.data), "--out-root", str(out),
+                "--cfg-options", f"db_root={db_root}", "selection_early_stop=true",
+                "train_early_stop=true", "train_early_stop_rho=0.75"]
+        from skillopt.envs.bird.adapter import BirdAdapter
+        def complete(cfg, adapter):
+            self.assertIsInstance(adapter, BirdAdapter)
+            self.assertEqual(cfg["benchmark"], cfg["env"])
+            self.assertEqual((cfg["train_size"], cfg["steps_per_epoch"], cfg["num_epochs"]), (834, 21, 4))
+            self.assertEqual(cfg["rollouts_per_item"], 8)
+            self.assertEqual(adapter.db_root, str(db_root))
+            self.assertTrue(cfg["train_early_stop"])
+            self.assertEqual(float(cfg["train_early_stop_rho"]), 0.75)
+            self.assertEqual(json.loads((out / "split_manifest.json").read_text())["db_root"], str(db_root.resolve()))
+            for stage in ("test_eval_baseline", "test_eval"):
+                (out / stage).mkdir()
+                (out / stage / "results.jsonl").write_text('{"id":"test","hard":1}\n')
+            return type("Completed", (), {"train": lambda self: {}})()
+        with patch.object(sys, "argv", argv), patch.object(train, "ReflACTTrainer", side_effect=complete) as trainer:
+            self.assertEqual(train.main(), 0)
+            database.unlink()
+            with self.assertRaises(FileNotFoundError):
+                train.main()
+            self.assertEqual(trainer.call_count, 1)
+
     def test_wrong_split_and_reused_or_incomplete_output(self):
         out = self.root / "run"
         ids = register_fixed_splits("triviaqa", self.data, out)
@@ -93,7 +133,7 @@ class FixedQATest(unittest.TestCase):
                "OPENAI_COMPATIBLE_BASE_URL": "https://example.invalid", "OPENAI_COMPATIBLE_MODEL": "offline/model",
                "SKILLOPT_WORKERS": "24", "TARGET_OPENAI_COMPATIBLE_MAX_TOKENS": "131072",
                "OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS": "131072"}
-        for benchmark in ("triviaqa", "hotpotqa", "searchqa"):
+        for benchmark in ("triviaqa", "hotpotqa", "searchqa", "bird"):
             for mode in ("full", "mild", "rho075", "rho050"):
                 with self.subTest(benchmark=benchmark, mode=mode):
                     folder = self.root / "runs" / benchmark

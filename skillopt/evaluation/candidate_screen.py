@@ -1,4 +1,4 @@
-"""SearchQA candidate validation with a strict binary-EM gate and evidence-based ordering."""
+"""Candidate validation with a strict binary-score gate and evidence-based ordering."""
 
 from __future__ import annotations
 
@@ -12,13 +12,13 @@ from skillopt.utils import compute_score
 
 
 def hard_scores(rows: list[dict]) -> dict[str, int]:
-    """A scored failure has EM zero; a missing observation has no score."""
+    """A scored failure has a hard score of zero; a missing observation has no score."""
     scores = {}
     for row in rows:
         key = str(row["id"])
         hard = row["hard"]
         if key in scores or hard not in (0, 1):
-            raise ValueError(f"Duplicate ID or invalid binary EM for {key}")
+            raise ValueError(f"Duplicate ID or invalid binary hard score for {key}")
         scores[key] = int(hard)
     return scores
 
@@ -97,7 +97,7 @@ def _write_json(path: Path, data: dict) -> None:
     temp.replace(path)
 
 
-def _resume_batch(folder: Path, ids: list[str]) -> list[dict]:
+def read_completed_rows(folder: Path, ids: list[str]) -> list[dict]:
     """Recover the adapter's flushed rows and repair only a torn final JSONL record."""
     path = folder / "results.jsonl"
     if not path.exists():
@@ -122,7 +122,7 @@ def _resume_batch(folder: Path, ids: list[str]) -> list[dict]:
             if not line.endswith(b"\n"):
                 stream.write(b"\n")
     if not hard_scores(prior).keys() <= set(ids):
-        raise ValueError(f"Unexpected previous dev answers in {folder}")
+        raise ValueError(f"Unexpected previous answers in {folder}")
     return prior
 
 
@@ -136,12 +136,12 @@ def screen_candidate(*, adapter, items: list[dict], skill_content: str, current_
     if type(batch_size) is not int or batch_size < 1:
         raise ValueError("Dev screening batch size must be a positive integer")
     if not math.isfinite(current_score) or not 0 <= current_score <= 1:
-        raise ValueError("Dev screening needs a fully measured strict EM threshold")
+        raise ValueError("Dev screening needs a fully measured strict hard-score threshold")
     ordered = history.order(items)
     n = len(items)
     cutoff = round(current_score * n)
     if not math.isclose(cutoff / n, current_score, rel_tol=0, abs_tol=1e-12):
-        raise ValueError("The threshold must be a hard EM from this validation panel")
+        raise ValueError("The threshold must be a hard EM or EX average from this validation panel")
     root = Path(out_dir)
     root.mkdir(parents=True, exist_ok=True)
     manifest = root / "screen_inputs.json"
@@ -167,14 +167,14 @@ def screen_candidate(*, adapter, items: list[dict], skill_content: str, current_
         ids = [str(item["id"]) for item in batch]
         folder = root / "batches" / f"{offset // batch_size + 1:04d}"
         # The native adapter resumes each batch in its own predictions/results directory.
-        answers = _resume_batch(folder, ids)
+        answers = read_completed_rows(folder, ids)
         if len(answers) != len(batch):
             answers = adapter.rollout(batch, skill_content, str(folder))
         scores = hard_scores(answers)
         if set(scores) != set(ids):
             raise ValueError(f"Missing or unexpected dev answers in {folder}")
         if any(not math.isfinite(row["soft"]) or not 0 <= row["soft"] <= 1 for row in answers):
-            raise ValueError(f"Invalid SearchQA soft score in {folder}")
+            raise ValueError(f"Invalid validation soft score in {folder}")
         by_id = {str(row["id"]): row for row in answers}
         rows.extend(by_id[key] for key in ids)
         correct += sum(scores.values())

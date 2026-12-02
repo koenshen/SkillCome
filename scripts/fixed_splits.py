@@ -8,8 +8,12 @@ from pathlib import Path
 MANIFEST_DIR = Path(__file__).resolve().parents[1] / "data/fixed_manifests"
 
 
-def register_fixed_splits(benchmark: str, split_dir: Path, out_root: Path) -> set[str]:
+def register_fixed_splits(benchmark: str, split_dir: Path, out_root: Path, *,
+                          db_root: Path | None = None) -> set[str]:
     reference = json.loads((MANIFEST_DIR / f"{benchmark}.json").read_text())
+    if benchmark == "bird" and db_root is None:
+        raise ValueError("A database root is required for BIRD")
+    db_ids: set[str] = set()
     test_ids: set[str] = set()
     for part in ("train", "val", "test"):
         path = split_dir / part / "items.json"
@@ -23,17 +27,30 @@ def register_fixed_splits(benchmark: str, split_dir: Path, out_root: Path) -> se
             raise ValueError(f"Unexpected count or duplicate IDs in {path}")
         if part == "test":
             test_ids = ids
+        if benchmark == "bird":
+            db_ids.update(row["db_id"] for row in rows)
+
+    if db_root is not None:
+        for db_id in sorted(db_ids):
+            path = db_root / db_id / f"{db_id}.sqlite"
+            with path.open("rb") as database:
+                if database.read(16) != b"SQLite format 3\x00":
+                    raise ValueError(f"Invalid BIRD SQLite database: {path}")
 
     out_root.mkdir(parents=True, exist_ok=True)
     manifest = out_root / "split_manifest.json"
     if manifest.exists():
         previous = json.loads(manifest.read_text())
+        if db_root is not None and previous.get("db_root") != str(db_root.resolve()):
+            raise ValueError(f"Output belongs to another BIRD database root: {out_root}")
         if previous["benchmark"] != benchmark or previous["splits"] != reference:
             raise ValueError(f"Output belongs to another benchmark or fixed split: {out_root}")
     elif (out_root / "config.json").exists():
         raise ValueError(f"Cannot resume a run with unknown benchmark identity: {out_root}")
     else:
         saved = {"benchmark": benchmark, "split_dir": str(split_dir.resolve()), "splits": reference}
+        if db_root is not None:
+            saved["db_root"] = str(db_root.resolve())
         temp = manifest.with_suffix(".tmp")
         temp.write_text(json.dumps(saved, indent=2) + "\n")
         temp.replace(manifest)

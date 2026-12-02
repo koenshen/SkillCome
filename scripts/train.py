@@ -19,6 +19,7 @@ from skillopt.engine import ReflACTTrainer  # noqa: E402
 
 
 ADAPTERS = {
+    "bird": "skillopt.envs.bird.adapter:BirdAdapter",
     "alfworld": "skillopt.envs.alfworld.adapter:ALFWorldAdapter",
     "docvqa": "skillopt.envs.docvqa.adapter:DocVQAAdapter",
     "livemathematicianbench": "skillopt.envs.livemathematicianbench.adapter:LiveMathematicianBenchAdapter",
@@ -91,9 +92,12 @@ def main() -> int:
                 pass
         cfg[key] = value
     test_ids = None
-    if args.benchmark in QA_BENCHMARKS:
+    if args.benchmark in QA_BENCHMARKS or args.benchmark == "bird":
         cfg["benchmark"] = args.benchmark
-        test_ids = register_fixed_splits(args.benchmark, Path(cfg["split_dir"]), Path(cfg["out_root"]))
+        test_ids = register_fixed_splits(
+            args.benchmark, Path(cfg["split_dir"]), Path(cfg["out_root"]),
+            db_root=Path(cfg["db_root"]) if args.benchmark == "bird" else None,
+        )
     adapter = adapter_for(env_name, cfg)
     summary = ReflACTTrainer(cfg, adapter).train()
     if summary is None:
