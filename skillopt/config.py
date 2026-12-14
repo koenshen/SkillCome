@@ -87,6 +87,8 @@ _FLATTEN_MAP: dict[str, str] = {
     "train.batch_size": "batch_size",
     "train.accumulation": "accumulation",
     "train.seed": "seed",
+    "train.sampling_mode": "sampling_mode",
+    "train.fixed_keep_ratio": "fixed_keep_ratio",
     "group_rollout.enabled": "group_relative_enabled",
     "group_rollout.rollouts_per_item": "rollouts_per_item",
     "group_rollout.rollout_budget_per_step": "rollout_budget_per_step",

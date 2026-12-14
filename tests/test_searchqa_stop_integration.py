@@ -54,10 +54,11 @@ class FixtureQA(SearchQAAdapter):
 
 
 class SearchQAEarlyStopIntegrationTests(unittest.TestCase):
-    def run_case(self, root, rho, for_resume=False):
+    def run_case(self, root, rho, for_resume=False, **settings):
+        train_size = settings.get("train_size", 16)
         split = root / "data"
         if not for_resume:
-            for part, size in (("train", 16), ("val", 12), ("test", 4)):
+            for part, size in (("train", train_size), ("val", 12), ("test", 4)):
                 path = split / part
                 path.mkdir(parents=True)
                 (path / "items.json").write_text(json.dumps([
@@ -75,6 +76,7 @@ class SearchQAEarlyStopIntegrationTests(unittest.TestCase):
         if rho is not None:
             cfg.update(selection_early_stop=True, selection_early_stop_batch=4,
                        train_early_stop=True, train_early_stop_rho=rho)
+        cfg.update(settings)
         slow_calls = []
         def slow(*args, **kwargs):
             epoch = Path(kwargs["curr_rollout_dir"]).parent.name
@@ -86,6 +88,31 @@ class SearchQAEarlyStopIntegrationTests(unittest.TestCase):
               patch("skillopt.engine.trainer.merge_patches", side_effect=lambda skill, failed, passed, **kw: passed[0])):
             ReflACTTrainer(cfg, adapter).train()
         return adapter, slow_calls
+
+    def test_fixed_random_screens_dev_and_preserves_group_and_epoch_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = dict(train_size=40, batch_size=10, rollouts_per_item=8, rollout_budget_per_step=80,
+                       selection_early_stop=True, selection_early_stop_batch=4,
+                       sampling_mode="fixed_random", fixed_keep_ratio="0.5")
+            adapter, calls = self.run_case(root, None, **cfg)
+            run = root / "run"
+            rows = read(run / "history.json")
+            self.assertEqual([r["epoch"] for r in rows], [1, 2, 3, 4])
+            for r in rows:
+                stats = r["accumulation_batches"][0]["group_stats"]
+                self.assertEqual((stats["unique_items"], stats["base_requested_rollouts"]), (5, 40))
+            self.assertEqual(rows[0]["action"], "accept_new_best")
+            self.assertEqual(rows[1]["selection_early_stop"]["n_observed"], 4)
+            self.assertEqual(calls, ["epoch_02", "epoch_03", "epoch_04"])
+            self.assertEqual(set(adapter.test_skills), {"test_eval_baseline", "test_eval"})
+            summary = read(run / "summary.json")
+            self.assertEqual(summary["training_sampling"], dict(
+                mode="fixed_random", fixed_keep_ratio=0.5, scheduled=40, selected=20, skipped=20, missing=0))
+            self.assertTrue(summary["phase_token_usage_complete"])
+            for key, value in (("seed", 43), ("fixed_keep_ratio", 0.75), ("sampling_mode", "all")):
+                with self.assertRaisesRegex(ValueError, key):
+                    self.run_case(root, None, for_resume=True, **{**cfg, key: value})
 
     def test_full_baseline_runs_all_steps(self):
         with tempfile.TemporaryDirectory() as tmp:

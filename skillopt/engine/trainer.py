@@ -48,7 +48,7 @@ from skillopt.group_relative.rollout import (
     run_grouped_rollout,
     select_ordinary_reflect_results,
 )
-from skillopt.group_relative.sampler import CoverageThenMixedSampler
+from skillopt.group_relative.sampler import CoverageThenMixedSampler, kept_count
 from skillopt.group_relative.stats import write_global_group_summary
 from skillopt.group_relative.slow_update_variants import (
     record_slow_update_variant,
@@ -646,6 +646,19 @@ class ReflACTTrainer:
         train_es = bool(cfg.get("train_early_stop", False))
         screen_batch = int(cfg.get("selection_early_stop_batch", 4))
         train_stop_cfg = TrainingStopConfig.from_cfg(cfg) if train_es else None
+        mode = cfg.get("sampling_mode", "all")
+        if mode not in ("all", "fixed_random"):
+            raise ValueError(f"Unknown train sampling_mode: {mode}")
+        keep_ratio = None
+        if mode == "fixed_random":
+            # The CLI passes non-integer numeric options as strings.
+            raw_ratio = cfg.get("fixed_keep_ratio", 0.5)
+            if isinstance(raw_ratio, bool):
+                raise ValueError("fixed_keep_ratio must be numeric")
+            keep_ratio = float(raw_ratio)
+            if not 0 < keep_ratio <= 1:
+                raise ValueError("fixed_keep_ratio must be in (0, 1]")
+            cfg["fixed_keep_ratio"] = keep_ratio
         if train_es and not sel_es:
             raise ValueError("Training early stop requires candidate dev screening")
         if sel_es and (cfg.get("env") not in {"searchqa", "bird"} or cfg.get("gate_metric", "hard") != "hard"
@@ -655,6 +668,12 @@ class ReflACTTrainer:
         if not fresh_run:
             with open(os.path.join(out_root, "config.json")) as stream:
                 prior_cfg = json.load(stream)
+            if prior_cfg.get("sampling_mode", "all") != mode:
+                raise ValueError("Cannot change sampling_mode on resume")
+            if keep_ratio is not None:
+                for key in ("fixed_keep_ratio", "seed", "batch_size", "rollouts_per_item"):
+                    if prior_cfg.get(key) != cfg.get(key):
+                        raise ValueError(f"Cannot change {key} on resume")
             for name, default in (("selection_early_stop", False), ("train_early_stop", False)):
                 if bool(prior_cfg.get(name, default)) != bool(cfg.get(name, default)):
                     raise ValueError(f"Cannot change {name} in an existing output directory")
@@ -953,6 +972,12 @@ class ReflACTTrainer:
                 "steps_per_epoch_schedule is isolated to Group-Relative "
                 "coverage_then_mixed runs"
             )
+        if keep_ratio is not None:
+            if (cfg.get("env") not in {"searchqa", "bird"} or not group_relative_enabled
+                    or group_sampling_strategy != "coverage_then_mixed" or mixed_replay_steps):
+                raise ValueError("fixed_random requires grouped QA or BIRD coverage without mixed replay")
+            cfg["sampled_batch_size"] = kept_count(batch_size, keep_ratio)
+            cfg["sampled_rollout_budget_per_step"] = cfg["sampled_batch_size"] * rollouts_per_item * accumulation
         if group_relative_enabled:
             if rollouts_per_item <= 1:
                 raise ValueError(
@@ -1197,6 +1222,7 @@ class ReflACTTrainer:
                 coverage_passes=coverage_passes,
                 coverage_fill_strategy=coverage_fill_strategy,
                 coverage_fill_priority_ids=coverage_fill_priority_ids,
+                fixed_keep_ratio=keep_ratio,
             )
 
         scheduler = build_scheduler(
@@ -1224,6 +1250,9 @@ class ReflACTTrainer:
         print(f"\n  [config] epochs={num_epochs} steps/epoch={steps_per_epoch} "
               f"({steps_per_epoch_source}){schedule_text} "
               f"accum={accumulation} batch_size={batch_size}")
+        if keep_ratio is not None:
+            print(f"  [fixed_random] scheduled={batch_size} selected={cfg['sampled_batch_size']} "
+                  f"base_rollouts/step={cfg['sampled_rollout_budget_per_step']} ratio={keep_ratio}")
         if group_relative_enabled:
             print(
                 f"  [config] method=group_relative_skillopt "
@@ -3035,6 +3064,10 @@ class ReflACTTrainer:
             "total_wall_time_s": round(total_wall, 1),
             "token_summary": token_summary,
         }
+        if keep_ratio is not None:
+            groups = write_global_group_summary(out_root, train_pool_size)
+            summary["training_sampling"] = groups["training_sampling"]
+            summary["phase_token_usage_complete"] = fresh_run
         if cfg.get("env") == "bird":
             summary.update(baseline_test_ex=baseline_test_hard, test_ex=test_hard)
         with open(os.path.join(out_root, "summary.json"), "w") as f:

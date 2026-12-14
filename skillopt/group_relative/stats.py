@@ -130,6 +130,17 @@ def write_global_group_summary(out_root: str, train_pool_size: int) -> dict:
             ),
         }
 
+        if "fixed_keep_ratio" in sampler:
+            assignments = sampler["assignments"].values()
+            summary["training_sampling"] = {
+                "mode": "fixed_random",
+                "fixed_keep_ratio": sampler["fixed_keep_ratio"],
+                "scheduled": sum(len(a["scheduled_ids"]) for a in assignments),
+                "selected": sum(len(a["item_ids"]) for a in assignments),
+                "skipped": sum(len(a["skipped_ids"]) for a in assignments),
+                "missing": sum(len(a.get("missing_item_ids", [])) for a in assignments),
+            }
+
     path = os.path.join(out_root, "group_summary.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)

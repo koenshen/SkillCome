@@ -134,12 +134,14 @@ class FixedQATest(unittest.TestCase):
                "SKILLOPT_WORKERS": "24", "TARGET_OPENAI_COMPATIBLE_MAX_TOKENS": "131072",
                "OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS": "131072"}
         for benchmark in ("triviaqa", "hotpotqa", "searchqa", "bird"):
-            for mode in ("full", "mild", "rho075", "rho050"):
+            for mode in ("full", "mild", "rho075", "rho050", "fixed_random"):
                 with self.subTest(benchmark=benchmark, mode=mode):
                     folder = self.root / "runs" / benchmark
                     env["SKILLCOME_RUNS_ROOT"] = str(folder)
                     env.pop("SEARCHQA_SPLIT_DIR", None)
                     env.pop("SEARCHQA_RUNS_ROOT", None)
+                    env.pop("SKILLCOME_FIXED_KEEP_RATIO", None)
+                    env["SKILLCOME_SEED"] = "43"
                     wrapper = ["train_searchqa_fixed.sh", mode] if benchmark == "searchqa" else [
                         "train_fixed.sh", benchmark, mode]
                     cmd = ["bash", str(ROOT / "examples" / wrapper[0]), *wrapper[1:]]
@@ -154,6 +156,11 @@ class FixedQATest(unittest.TestCase):
                     self.assertEqual("selection_early_stop=true" in args, mode != "full")
                     self.assertEqual("selection_early_stop_batch=4" in args, mode != "full")
                     self.assertEqual("train_early_stop=true" in args, mode.startswith("rho"))
+                    self.assertIn("seed=43", args)
+                    self.assertEqual("sampling_mode=fixed_random" in args, mode == "fixed_random")
+                    self.assertEqual("fixed_keep_ratio=0.5" in args, mode == "fixed_random")
+                    if mode == "fixed_random":
+                        self.assertIn("train_early_stop=false", args)
                     if mode.startswith("rho"):
                         self.assertIn("train_early_stop_rho=" + {"rho075": "0.75", "rho050": "0.5"}[mode], args)
                     self.assertEqual("train_size=400" in args, benchmark == "searchqa")

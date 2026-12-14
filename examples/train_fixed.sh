@@ -5,8 +5,8 @@ umask 077
 
 benchmark=${1:-}
 mode=${2:-full}
-if [[ $# -gt 2 || ! $benchmark =~ ^(searchqa|triviaqa|hotpotqa|bird)$ || ! $mode =~ ^(full|mild|rho075|rho050)$ ]]; then
-  echo "Usage: $0 {searchqa|triviaqa|hotpotqa|bird} [full|mild|rho075|rho050]" >&2
+if [[ $# -gt 2 || ! $benchmark =~ ^(searchqa|triviaqa|hotpotqa|bird)$ || ! $mode =~ ^(full|mild|rho075|rho050|fixed_random)$ ]]; then
+  echo "Usage: $0 {searchqa|triviaqa|hotpotqa|bird} [full|mild|rho075|rho050|fixed_random]" >&2
   exit 2
 fi
 
@@ -19,6 +19,11 @@ fi
 for var in OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS TARGET_OPENAI_COMPATIBLE_MAX_TOKENS SKILLOPT_WORKERS; do
   [[ ${!var} =~ ^[1-9][0-9]*$ ]] || { echo "$var must be a positive integer" >&2; exit 2; }
 done
+
+if [[ -n ${SKILLCOME_SEED:-} && ! $SKILLCOME_SEED =~ ^[0-9]+$ ]]; then
+  echo "SKILLCOME_SEED must be a nonnegative integer" >&2
+  exit 2
+fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 py="${PYTHON_BIN:-.venv/bin/python}"
@@ -67,7 +72,13 @@ fi
 if [[ $mode != full ]]; then
   options+=(selection_early_stop=true selection_early_stop_batch=4)
 fi
+if [[ -n ${SKILLCOME_SEED:-} ]]; then
+  options+=("seed=$SKILLCOME_SEED")
+fi
 case "$mode" in
+  fixed_random)
+    options+=(sampling_mode=fixed_random "fixed_keep_ratio=${SKILLCOME_FIXED_KEEP_RATIO:-0.5}" train_early_stop=false)
+    ;;
   rho075) options+=(train_early_stop=true train_early_stop_rho=0.75) ;;
   rho050) options+=(train_early_stop=true train_early_stop_rho=0.5) ;;
 esac

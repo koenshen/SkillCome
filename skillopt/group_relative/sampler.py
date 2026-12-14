@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import random
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 
@@ -34,6 +35,11 @@ def _write_json_atomic(path: str, value: dict) -> None:
     os.replace(tmp_path, path)
 
 
+def kept_count(size: int, ratio: float) -> int:
+    """Round up once per scheduled batch, including any padding."""
+    return int((Decimal(str(ratio)) * size).to_integral_value(rounding=ROUND_CEILING))
+
+
 class CoverageThenMixedSampler:
     """Persistently cover every training item, then replay mixed groups.
 
@@ -56,6 +62,7 @@ class CoverageThenMixedSampler:
         coverage_passes: int = 1,
         coverage_fill_strategy: str = "deterministic",
         coverage_fill_priority_ids: list[str] | None = None,
+        fixed_keep_ratio: float | None = None,
     ) -> None:
         if batch_size <= 0:
             raise ValueError("batch_size must be positive")
@@ -71,6 +78,9 @@ class CoverageThenMixedSampler:
         if not self.items_by_id:
             raise ValueError("CoverageThenMixedSampler requires training items")
 
+        if fixed_keep_ratio is not None and not 0 < fixed_keep_ratio <= 1:
+            raise ValueError("fixed_keep_ratio must be in (0, 1]")
+        self.fixed_keep_ratio = fixed_keep_ratio
         self.batch_size = int(batch_size)
         self.seed = int(seed)
         self.state_path = os.path.abspath(state_path)
@@ -124,11 +134,14 @@ class CoverageThenMixedSampler:
     def _load_or_initialize(self) -> dict:
         if not os.path.exists(self.state_path):
             state = self._initial_state()
+            if self.fixed_keep_ratio is not None:
+                state["fixed_keep_ratio"] = self.fixed_keep_ratio
             _write_json_atomic(self.state_path, state)
             return state
         with open(self.state_path, encoding="utf-8") as f:
             state = json.load(f)
         expected = {
+            "fixed_keep_ratio": self.fixed_keep_ratio,
             "version": self.VERSION,
             "seed": self.seed,
             "batch_size": self.batch_size,
@@ -313,6 +326,7 @@ class CoverageThenMixedSampler:
             ids = list(existing["item_ids"])
             return [self.items_by_id[task_id] for task_id in ids], dict(existing)
 
+        sampling = {}
         if not self.coverage_complete:
             cursor = int(self.state["coverage_cursor"])
             order = list(self.state["coverage_order"])
@@ -323,8 +337,23 @@ class CoverageThenMixedSampler:
                 cursor=cursor,
                 selected=coverage_ids,
             )
-            selected = coverage_ids + fill_ids
+            # Advance by the original assignment even when only half will be answered.
             self.state["coverage_cursor"] = cursor + len(coverage_ids)
+            if self.fixed_keep_ratio is not None:
+                scheduled = coverage_ids + fill_ids
+                count = kept_count(len(scheduled), self.fixed_keep_ratio)
+                # Both lists are already randomized. Preserve BIRD's tail mix:
+                # at 50%, four new and six fill positions become two and three.
+                new_count = kept_count(len(coverage_ids), self.fixed_keep_ratio)
+                fill_count = count - new_count
+                sampling = {
+                    "scheduled_ids": scheduled,
+                    "scheduled_new_count": len(coverage_ids),
+                    "skipped_ids": coverage_ids[new_count:] + fill_ids[fill_count:],
+                }
+                coverage_ids = coverage_ids[:new_count]
+                fill_ids = fill_ids[:fill_count]
+            selected = coverage_ids + fill_ids
             phase = "coverage"
             selected_mixed = sum(
                 1
@@ -334,6 +363,8 @@ class CoverageThenMixedSampler:
             )
             self._finish_coverage_pass_if_needed()
         else:
+            if self.fixed_keep_ratio is not None:
+                raise ValueError("fixed_random has no mixed replay batches")
             selected, selected_mixed = self._replay_ids(assignment_key)
             phase = "mixed_replay"
             coverage_ids = []
@@ -343,6 +374,7 @@ class CoverageThenMixedSampler:
             "assignment_key": assignment_key,
             "phase": phase,
             "item_ids": selected,
+            **sampling,
             "coverage_item_ids": coverage_ids,
             "fill_item_ids": fill_ids,
             "coverage_new_items": len(coverage_ids),
@@ -364,6 +396,8 @@ class CoverageThenMixedSampler:
         expected = set(
             self.state["assignments"].get(assignment_key, {}).get("item_ids", [])
         )
+        if self.fixed_keep_ratio is not None and any(str(g.get("group_id")) not in expected for g in groups):
+            raise ValueError("Unexpected group outside the fixed training sample")
         observed: set[str] = set()
         for group in groups:
             task_id = str(group.get("group_id"))
