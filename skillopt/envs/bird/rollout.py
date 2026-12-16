@@ -21,6 +21,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from skillopt.evaluation.candidate_screen import read_completed_rows
 from skillopt.envs.bird.evaluator import DEFAULT_TIMEOUT, db_path, evaluate, preview_rows
 from skillopt.model import chat_target, is_target_exec_backend
+from skillopt.model.sensetime_quota import RolloutTimer, SenseTimeQuotaExhausted
 
 
 def build_system(skill_content: str) -> str:
@@ -202,11 +203,13 @@ def run_batch(
         row.update(fail_reason=f"unexpected: {type(exc).__name__}: {exc}", phase="error")
         return row
 
-    started_at: dict[str, float] = {}
+    timers: dict[str, RolloutTimer] = {}
 
     def _run_one(item: dict) -> dict:
-        started_at[str(item["id"])] = time.time()
-        return process_one(
+        timer = RolloutTimer(task_timeout)
+        timers[str(item["id"])] = timer
+        return timer.run(
+            process_one,
             item,
             out_root,
             skill_content,
@@ -220,16 +223,17 @@ def run_batch(
 
     with open(results_path, "a", encoding="utf-8") as outf:
         ex = ThreadPoolExecutor(max_workers=workers)
+        quota_exhausted = False
         try:
             futs = {ex.submit(_run_one, it): it for it in pending}
             pending_futs = set(futs)
             while pending_futs:
                 done, _ = wait(pending_futs, timeout=5, return_when=FIRST_COMPLETED)
-                now = time.time()
+                now = time.monotonic()
                 timed_out = [
                     fut for fut in pending_futs - done
-                    if str(futs[fut]["id"]) in started_at
-                    and now - started_at[str(futs[fut]["id"])] >= task_timeout
+                    if (timer := timers.get(str(futs[fut]["id"]))) is not None
+                    and timer.expired(now)
                 ]
                 for fut in done:
                     pending_futs.remove(fut)
@@ -263,7 +267,10 @@ def run_batch(
                     )
                     outf.write(json.dumps(res, ensure_ascii=False, default=str) + "\n")
                     outf.flush()
+        except SenseTimeQuotaExhausted:
+            quota_exhausted = True
+            raise
         finally:
-            ex.shutdown(wait=False, cancel_futures=True)
+            ex.shutdown(wait=quota_exhausted, cancel_futures=True)
 
     return results

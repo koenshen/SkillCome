@@ -14,6 +14,8 @@ from types import SimpleNamespace
 from typing import Any
 from openai import AzureOpenAI, OpenAI
 
+from skillopt.model.sensetime_quota import QuotaRetry
+
 # Sentinel value used as the api_version when the "openai_compatible"
 # auth_mode is selected. Real Azure deployments never use this string,
 # so it doubles as a marker for downstream type narrowing.
@@ -503,6 +505,7 @@ def _chat_impl(
     usage_info = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     retry_errors: list[dict[str, Any]] = []
 
+    quota = QuotaRetry(client, stage)
     for attempt in range(retries):
         attempt_started = time.time()
         try:
@@ -518,7 +521,7 @@ def _chat_impl(
                     kwargs["reasoning"] = {"effort": actual_effort}
                 if timeout is not None:
                     kwargs["timeout"] = timeout
-                resp = client.responses.create(**kwargs)
+                resp = quota.call(client.responses.create, **kwargs)
                 text = getattr(resp, "output_text", None) or ""
                 if not text:
                     for item in getattr(resp, "output", None) or []:
@@ -551,7 +554,7 @@ def _chat_impl(
                     kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
                 if timeout is not None:
                     kwargs["timeout"] = timeout
-                resp = client.chat.completions.create(**kwargs)
+                resp = quota.call(client.chat.completions.create, **kwargs)
                 text = resp.choices[0].message.content or ""
                 if resp.usage:
                     usage_info = {
@@ -606,6 +609,7 @@ def _chat_messages_impl(
     last_err = None
     usage_info = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
+    quota = QuotaRetry(client, stage)
     for attempt in range(retries):
         try:
             if _needs_responses_api(deployment):
@@ -626,7 +630,7 @@ def _chat_messages_impl(
                         kwargs["tool_choice"] = tool_choice
                 if timeout is not None:
                     kwargs["timeout"] = timeout
-                resp = client.responses.create(**kwargs)
+                resp = quota.call(client.responses.create, **kwargs)
                 message, text = _responses_to_chat_message(resp)
                 if hasattr(resp, "usage") and resp.usage:
                     usage_info = {
@@ -653,7 +657,7 @@ def _chat_messages_impl(
                     kwargs["reasoning_effort"] = actual_effort
                 if timeout is not None:
                     kwargs["timeout"] = timeout
-                resp = client.chat.completions.create(**kwargs)
+                resp = quota.call(client.chat.completions.create, **kwargs)
                 message = resp.choices[0].message
                 text = message.content or ""
                 if resp.usage:
