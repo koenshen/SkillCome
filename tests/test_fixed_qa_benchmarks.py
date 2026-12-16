@@ -134,7 +134,7 @@ class FixedQATest(unittest.TestCase):
                "SKILLOPT_WORKERS": "24", "TARGET_OPENAI_COMPATIBLE_MAX_TOKENS": "131072",
                "OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS": "131072"}
         for benchmark in ("triviaqa", "hotpotqa", "searchqa", "bird"):
-            for mode in ("full", "mild", "rho075", "rho050", "fixed_random"):
+            for mode in ("full", "mild", "rho075", "rho050", "fixed_random", "rts025"):
                 with self.subTest(benchmark=benchmark, mode=mode):
                     folder = self.root / "runs" / benchmark
                     env["SKILLCOME_RUNS_ROOT"] = str(folder)
@@ -157,9 +157,11 @@ class FixedQATest(unittest.TestCase):
                     self.assertEqual("selection_early_stop_batch=4" in args, mode != "full")
                     self.assertEqual("train_early_stop=true" in args, mode.startswith("rho"))
                     self.assertIn("seed=43", args)
-                    self.assertEqual("sampling_mode=fixed_random" in args, mode == "fixed_random")
+                    self.assertEqual("sampling_mode=fixed_random" in args, mode in ("fixed_random", "rts025"))
+                    self.assertEqual("fixed_keep_ratio=0.25" in args, mode == "rts025")
+                    self.assertEqual("fixed_budget=cumulative" in args, mode == "rts025")
                     self.assertEqual("fixed_keep_ratio=0.5" in args, mode == "fixed_random")
-                    if mode == "fixed_random":
+                    if mode in ("fixed_random", "rts025"):
                         self.assertIn("train_early_stop=false", args)
                     if mode.startswith("rho"):
                         self.assertIn("train_early_stop_rho=" + {"rho075": "0.75", "rho050": "0.5"}[mode], args)

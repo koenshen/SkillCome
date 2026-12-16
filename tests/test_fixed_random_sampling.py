@@ -42,6 +42,30 @@ class FixedRandomSamplingTests(unittest.TestCase):
                 self.assertEqual(len(set(selected_new)), len(selected_new))
                 self.assertTrue(fixed.coverage_complete)
 
+    def test_cumulative_quarter_is_nested_and_resume_stable(self):
+        for size in (400, 1600, 834):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as tmp:
+                args = dict(items=[{"id": str(i)} for i in range(size)], batch_size=10, seed=42)
+                half = CoverageThenMixedSampler(**args, state_path=tmp + "/half.json", fixed_keep_ratio=0.5)
+                args.update(state_path=tmp + "/quarter.json", fixed_keep_ratio=0.25)
+                quarter = CoverageThenMixedSampler(**args, fixed_budget="cumulative")
+                selected = 0
+                for step in range(1, math.ceil(size / 10) + 1):
+                    key = f"step_{step:04d}:batch_00"
+                    _, reference = half.select(key)
+                    items, plan = quarter.select(key)
+                    self.assertEqual(plan["scheduled_ids"], reference["scheduled_ids"])
+                    self.assertTrue(set(plan["item_ids"]) <= set(reference["item_ids"]))
+                    selected += len(items)
+                    self.assertEqual(selected, step * 10 // 4)
+                    if step == 1:
+                        with self.assertRaisesRegex(ValueError, "fixed_budget"):
+                            CoverageThenMixedSampler(**args)
+                        quarter = CoverageThenMixedSampler(**args, fixed_budget="cumulative")
+                        self.assertEqual(quarter.select(key), (items, plan))
+                if size == 834:
+                    self.assertEqual((len(plan["coverage_item_ids"]), len(plan["fill_item_ids"])), (1, 2))
+
     def test_fixed_ratio_and_legacy_state_are_checked(self):
         with tempfile.TemporaryDirectory() as tmp:
             args = dict(items=[{"id": "a"}], batch_size=1, seed=42, state_path=str(Path(tmp) / "state.json"))

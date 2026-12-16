@@ -140,6 +140,8 @@ def write_global_group_summary(out_root: str, train_pool_size: int) -> dict:
                 "skipped": sum(len(a["skipped_ids"]) for a in assignments),
                 "missing": sum(len(a.get("missing_item_ids", [])) for a in assignments),
             }
+            if "fixed_budget" in sampler:
+                summary["training_sampling"]["fixed_budget"] = sampler["fixed_budget"]
 
     path = os.path.join(out_root, "group_summary.json")
     with open(path, "w", encoding="utf-8") as f:

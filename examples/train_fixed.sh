@@ -5,8 +5,8 @@ umask 077
 
 benchmark=${1:-}
 mode=${2:-full}
-if [[ $# -gt 2 || ! $benchmark =~ ^(searchqa|triviaqa|hotpotqa|bird)$ || ! $mode =~ ^(full|mild|rho075|rho050|fixed_random)$ ]]; then
-  echo "Usage: $0 {searchqa|triviaqa|hotpotqa|bird} [full|mild|rho075|rho050|fixed_random]" >&2
+if [[ $# -gt 2 || ! $benchmark =~ ^(searchqa|triviaqa|hotpotqa|bird)$ || ! $mode =~ ^(full|mild|rho075|rho050|fixed_random|rts025)$ ]]; then
+  echo "Usage: $0 {searchqa|triviaqa|hotpotqa|bird} [full|mild|rho075|rho050|fixed_random|rts025]" >&2
   exit 2
 fi
 
@@ -76,6 +76,10 @@ if [[ -n ${SKILLCOME_SEED:-} ]]; then
   options+=("seed=$SKILLCOME_SEED")
 fi
 case "$mode" in
+  rts025)
+    # The legacy fixed_random mode still rounds each individual batch up.
+    options+=(sampling_mode=fixed_random fixed_keep_ratio=0.25 fixed_budget=cumulative train_early_stop=false)
+    ;;
   fixed_random)
     options+=(sampling_mode=fixed_random "fixed_keep_ratio=${SKILLCOME_FIXED_KEEP_RATIO:-0.5}" train_early_stop=false)
     ;;

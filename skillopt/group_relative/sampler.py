@@ -63,6 +63,7 @@ class CoverageThenMixedSampler:
         coverage_fill_strategy: str = "deterministic",
         coverage_fill_priority_ids: list[str] | None = None,
         fixed_keep_ratio: float | None = None,
+        fixed_budget: str | None = None,
     ) -> None:
         if batch_size <= 0:
             raise ValueError("batch_size must be positive")
@@ -80,6 +81,12 @@ class CoverageThenMixedSampler:
 
         if fixed_keep_ratio is not None and not 0 < fixed_keep_ratio <= 1:
             raise ValueError("fixed_keep_ratio must be in (0, 1]")
+        if fixed_budget is not None:
+            if fixed_budget != "cumulative" or fixed_keep_ratio is None:
+                raise ValueError("fixed_budget must be cumulative and requires fixed_keep_ratio")
+            if len(items) < batch_size or Decimal(str(fixed_keep_ratio)) * batch_size < 1:
+                raise ValueError("Cumulative sampling requires at least one selected item per batch")
+        self.fixed_budget = fixed_budget
         self.fixed_keep_ratio = fixed_keep_ratio
         self.batch_size = int(batch_size)
         self.seed = int(seed)
@@ -136,11 +143,14 @@ class CoverageThenMixedSampler:
             state = self._initial_state()
             if self.fixed_keep_ratio is not None:
                 state["fixed_keep_ratio"] = self.fixed_keep_ratio
+            if self.fixed_budget is not None:
+                state["fixed_budget"] = self.fixed_budget
             _write_json_atomic(self.state_path, state)
             return state
         with open(self.state_path, encoding="utf-8") as f:
             state = json.load(f)
         expected = {
+            "fixed_budget": self.fixed_budget,
             "fixed_keep_ratio": self.fixed_keep_ratio,
             "version": self.VERSION,
             "seed": self.seed,
@@ -341,10 +351,18 @@ class CoverageThenMixedSampler:
             self.state["coverage_cursor"] = cursor + len(coverage_ids)
             if self.fixed_keep_ratio is not None:
                 scheduled = coverage_ids + fill_ids
-                count = kept_count(len(scheduled), self.fixed_keep_ratio)
-                # Both lists are already randomized. Preserve BIRD's tail mix:
-                # at 50%, four new and six fill positions become two and three.
-                new_count = kept_count(len(coverage_ids), self.fixed_keep_ratio)
+                if self.fixed_budget == "cumulative":
+                    # Count scheduled slots across epochs, including BIRD padding.
+                    # Replaying an existing assignment returns above and spends nothing.
+                    start = len(assignments) * self.batch_size
+                    ratio = Decimal(str(self.fixed_keep_ratio))
+                    prior = int(start * ratio)
+                    count = int((start + len(scheduled)) * ratio) - prior
+                    new_count = int((start + len(coverage_ids)) * ratio) - prior
+                else:
+                    count = kept_count(len(scheduled), self.fixed_keep_ratio)
+                    # At 50%, BIRD's four new and six fill positions become two and three.
+                    new_count = kept_count(len(coverage_ids), self.fixed_keep_ratio)
                 fill_count = count - new_count
                 sampling = {
                     "scheduled_ids": scheduled,

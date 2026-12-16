@@ -114,6 +114,26 @@ class SearchQAEarlyStopIntegrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, key):
                     self.run_case(root, None, for_resume=True, **{**cfg, key: value})
 
+    def test_cumulative_quarter_preserves_updates_and_screening(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = dict(train_size=40, batch_size=10, rollouts_per_item=8, rollout_budget_per_step=80,
+                       selection_early_stop=True, selection_early_stop_batch=4,
+                       sampling_mode="fixed_random", fixed_keep_ratio="0.25", fixed_budget="cumulative")
+            adapter, calls = self.run_case(root, None, **cfg)
+            rows = read(root / "run/history.json")
+            self.assertEqual([r["accumulation_batches"][0]["group_stats"]["base_requested_rollouts"]
+                              for r in rows], [16, 24, 16, 24])
+            self.assertEqual(rows[1]["selection_early_stop"]["n_observed"], 4)
+            self.assertEqual(calls, ["epoch_02", "epoch_03", "epoch_04"])
+            self.assertEqual(set(adapter.test_skills), {"test_eval_baseline", "test_eval"})
+            summary = read(root / "run/summary.json")["training_sampling"]
+            self.assertEqual((summary["selected"], summary["scheduled"], summary["fixed_budget"]),
+                             (10, 40, "cumulative"))
+            del cfg["fixed_budget"]
+            with self.assertRaisesRegex(ValueError, "fixed_budget"):
+                self.run_case(root, None, for_resume=True, **cfg)
+
     def test_full_baseline_runs_all_steps(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

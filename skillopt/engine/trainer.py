@@ -649,6 +649,9 @@ class ReflACTTrainer:
         mode = cfg.get("sampling_mode", "all")
         if mode not in ("all", "fixed_random"):
             raise ValueError(f"Unknown train sampling_mode: {mode}")
+        fixed_budget = cfg.get("fixed_budget")
+        if fixed_budget is not None and (mode != "fixed_random" or fixed_budget != "cumulative"):
+            raise ValueError("fixed_budget=cumulative requires fixed_random sampling")
         keep_ratio = None
         if mode == "fixed_random":
             # The CLI passes non-integer numeric options as strings.
@@ -671,7 +674,7 @@ class ReflACTTrainer:
             if prior_cfg.get("sampling_mode", "all") != mode:
                 raise ValueError("Cannot change sampling_mode on resume")
             if keep_ratio is not None:
-                for key in ("fixed_keep_ratio", "seed", "batch_size", "rollouts_per_item"):
+                for key in ("fixed_keep_ratio", "fixed_budget", "seed", "batch_size", "rollouts_per_item"):
                     if prior_cfg.get(key) != cfg.get(key):
                         raise ValueError(f"Cannot change {key} on resume")
             for name, default in (("selection_early_stop", False), ("train_early_stop", False)):
@@ -976,8 +979,9 @@ class ReflACTTrainer:
             if (cfg.get("env") not in {"searchqa", "bird"} or not group_relative_enabled
                     or group_sampling_strategy != "coverage_then_mixed" or mixed_replay_steps):
                 raise ValueError("fixed_random requires grouped QA or BIRD coverage without mixed replay")
-            cfg["sampled_batch_size"] = kept_count(batch_size, keep_ratio)
-            cfg["sampled_rollout_budget_per_step"] = cfg["sampled_batch_size"] * rollouts_per_item * accumulation
+            if fixed_budget is None:
+                cfg["sampled_batch_size"] = kept_count(batch_size, keep_ratio)
+                cfg["sampled_rollout_budget_per_step"] = cfg["sampled_batch_size"] * rollouts_per_item * accumulation
         if group_relative_enabled:
             if rollouts_per_item <= 1:
                 raise ValueError(
@@ -1223,6 +1227,7 @@ class ReflACTTrainer:
                 coverage_fill_strategy=coverage_fill_strategy,
                 coverage_fill_priority_ids=coverage_fill_priority_ids,
                 fixed_keep_ratio=keep_ratio,
+                fixed_budget=fixed_budget,
             )
 
         scheduler = build_scheduler(
@@ -1250,7 +1255,9 @@ class ReflACTTrainer:
         print(f"\n  [config] epochs={num_epochs} steps/epoch={steps_per_epoch} "
               f"({steps_per_epoch_source}){schedule_text} "
               f"accum={accumulation} batch_size={batch_size}")
-        if keep_ratio is not None:
+        if fixed_budget == "cumulative":
+            print(f"  [fixed_random] scheduled={batch_size} budget=cumulative ratio={keep_ratio}")
+        elif keep_ratio is not None:
             print(f"  [fixed_random] scheduled={batch_size} selected={cfg['sampled_batch_size']} "
                   f"base_rollouts/step={cfg['sampled_rollout_budget_per_step']} ratio={keep_ratio}")
         if group_relative_enabled:
