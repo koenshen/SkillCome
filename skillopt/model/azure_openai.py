@@ -15,6 +15,7 @@ from typing import Any
 from openai import AzureOpenAI, OpenAI
 
 from skillopt.model.sensetime_quota import QuotaRetry
+from skillopt.model.trace_recorder import record_success
 
 # Sentinel value used as the api_version when the "openai_compatible"
 # auth_mode is selected. Real Azure deployments never use this string,
@@ -499,12 +500,15 @@ def _chat_impl(
     stage: str,
     reasoning_effort: str | None = None,
     timeout: int | None = None,
+    *,
+    role: str = "optimizer",
 ) -> tuple[str, dict]:
     """Call LLM, track tokens, return (text, usage_dict)."""
     last_err = None
     usage_info = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     retry_errors: list[dict[str, Any]] = []
 
+    trace_dir = os.environ.get("LLM_TRACE_DIR")
     quota = QuotaRetry(client, stage)
     for attempt in range(retries):
         attempt_started = time.time()
@@ -573,7 +577,6 @@ def _chat_impl(
                 usage_info["prompt_tokens"],
                 usage_info["completion_tokens"],
             )
-            return text, usage_info
 
         except Exception as e:  # noqa: BLE001
             last_err = e
@@ -587,6 +590,10 @@ def _chat_impl(
             )
             sleep = min(2 ** attempt, 30)
             time.sleep(sleep)
+        else:
+            if trace_dir:
+                record_success(trace_dir, role, stage, kwargs, resp, text)
+            return text, usage_info
 
     raise RuntimeError(f"LLM call failed after {retries} retries: {last_err}")
 
@@ -604,11 +611,13 @@ def _chat_messages_impl(
     tool_choice: str | dict[str, Any] | None = None,
     return_message: bool = False,
     timeout: int | None = None,
+    role: str = "optimizer",
 ) -> tuple[Any, dict]:
     """Call the model with a pre-built message list."""
     last_err = None
     usage_info = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
+    trace_dir = os.environ.get("LLM_TRACE_DIR")
     quota = QuotaRetry(client, stage)
     for attempt in range(retries):
         try:
@@ -671,11 +680,14 @@ def _chat_messages_impl(
                 usage_info["prompt_tokens"],
                 usage_info["completion_tokens"],
             )
-            return (message if return_message else text), usage_info
         except Exception as e:  # noqa: BLE001
             last_err = e
             sleep = min(2 ** attempt, 30)
             time.sleep(sleep)
+        else:
+            if trace_dir:
+                record_success(trace_dir, role, stage, kwargs, resp, text)
+            return (message if return_message else text), usage_info
 
     raise RuntimeError(f"LLM message call failed after {retries} retries: {last_err}")
 
@@ -899,6 +911,7 @@ def chat_optimizer(
     return _chat_impl(
         get_optimizer_client(), OPTIMIZER_DEPLOYMENT,
         system, user, max_completion_tokens, retries, stage, reasoning_effort, timeout,
+        role="optimizer",
     )
 
 
@@ -924,6 +937,7 @@ def chat_with_deployment(
         stage,
         reasoning_effort,
         timeout,
+        role="optimizer",
     )
 
 
@@ -941,6 +955,7 @@ def chat_target(
     return _chat_impl(
         get_target_client(), TARGET_DEPLOYMENT,
         system, user, max_completion_tokens, retries, stage, reasoning_effort, timeout,
+        role="target",
     )
 
 
@@ -970,6 +985,7 @@ def chat_optimizer_messages(
         tool_choice=tool_choice,
         return_message=return_message,
         timeout=timeout,
+        role="optimizer",
     )
 
 
@@ -1000,6 +1016,7 @@ def chat_messages_with_deployment(
         tool_choice=tool_choice,
         return_message=return_message,
         timeout=timeout,
+        role="optimizer",
     )
 
 
@@ -1029,6 +1046,7 @@ def chat_target_messages(
         tool_choice=tool_choice,
         return_message=return_message,
         timeout=timeout,
+        role="target",
     )
 
 
