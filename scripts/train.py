@@ -91,6 +91,10 @@ def main() -> int:
             except ValueError:
                 pass
         cfg[key] = value
+    if "SKILLCOME_RESUME_FROM" in os.environ or "SKILLCOME_RESUME_STEP" in os.environ:
+        # Validate before register_fixed_splits writes anything into out_root.
+        from skillopt.engine.resume import Rollback
+        Rollback(cfg["out_root"])
     test_ids = None
     if args.benchmark in QA_BENCHMARKS or args.benchmark == "bird":
         cfg["benchmark"] = args.benchmark

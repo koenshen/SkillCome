@@ -638,6 +638,10 @@ class ReflACTTrainer:
         cfg = self.cfg
         adapter = self.adapter
         out_root = cfg["out_root"]
+        rollback = None
+        if "SKILLCOME_RESUME_FROM" in os.environ or "SKILLCOME_RESUME_STEP" in os.environ:
+            from skillopt.engine.resume import Rollback
+            rollback = Rollback(out_root)
         os.makedirs(out_root, exist_ok=True)
 
         # A restarted process cannot recover the token counters of its predecessor.
@@ -692,6 +696,9 @@ class ReflACTTrainer:
             if fresh_run:
                 current = get_token_summary()["_total"]
                 phase_usage[phase] = {k: v - phase_start[k] for k, v in current.items()}
+                if rollback and phase == "train_dev":
+                    for key, value in rollback.usage["_total"].items():
+                        phase_usage[phase][key] += value
                 phase_start = current
                 path = os.path.join(out_root, "phase_token_usage.json")
                 with open(path + ".tmp", "w") as f:
@@ -1301,15 +1308,29 @@ class ReflACTTrainer:
         print(f"  [config] base_seeds={base_seeds}")
 
         # ── Resume check ─────────────────────────────────────────────────
-        history = _load_history(out_root)
-        runtime_state = _load_runtime_state(out_root)
+        if rollback:
+            panel, _ = _build_eval_env("valid_seen", cfg["sel_env_num"], seed)
+            history, runtime_state = rollback.prepare(
+                cfg, skill_init, panel, group_sampler, failure_hypothesis_bank, scheduler,
+            )
+        else:
+            history = _load_history(out_root)
+            runtime_state = _load_runtime_state(out_root)
         if sel_es and history and runtime_state and history[-1]["step"] > runtime_state["last_completed_step"]:
             # Step history and both skill snapshots are flushed before the runtime marker.
             runtime_state = dict(runtime_state, last_completed_step=history[-1]["step"],
                                  current_skill_path="", **{k: history[-1][k] for k in
                                  ("current_score", "best_score", "best_step")})
             runtime_state.update({k: history[-1][k] for k in ("current_origin", "best_origin") if k in history[-1]})
-        if runtime_state:
+        if rollback:
+            current_skill, best_skill = rollback.current, rollback.best
+            current_score, best_score = runtime_state["current_score"], runtime_state["best_score"]
+            current_origin, best_origin = runtime_state["current_origin"], runtime_state["best_origin"]
+            best_step = runtime_state["best_step"]
+            resume_from = rollback.keep + 1
+            scheduler.load_state_dict({"current_step": rollback.scheduler_steps})
+            print(f"  [resume] from step {resume_from}  retained={rollback.keep}")
+        elif runtime_state:
             last_step = int(runtime_state.get("last_completed_step", 0) or 0)
             current_skill_path = runtime_state.get("current_skill_path") or os.path.join(
                 out_root, "skills", f"skill_v{last_step:04d}.md",
@@ -1399,6 +1420,8 @@ class ReflACTTrainer:
             if sh and rec.get("selection_hard") is not None:
                 sel_cache[sh] = (rec["selection_hard"], rec["selection_soft"])
 
+        if rollback:
+            sel_cache = rollback.cache
         # ── Baseline evaluation on selection set ─────────────────────────
         if cfg.get("use_gate") is False:
             raise ValueError(
@@ -1552,6 +1575,10 @@ class ReflACTTrainer:
         final_path = os.path.join(out_root, "early_stop_finalization.json")
         first_epoch = 1
         global_step = 0
+        if rollback:
+            # Completed epoch-end slow/meta updates have already been replayed.
+            first_epoch = rollback.keep // steps_per_epoch + 1
+            global_step = (first_epoch - 1) * steps_per_epoch
         if stopped_step is not None and os.path.isfile(final_path):
             with open(final_path, encoding="utf-8") as stream:
                 previous_final = json.load(stream)
@@ -1635,7 +1662,7 @@ class ReflACTTrainer:
                     break
                 global_step += 1
                 if global_step < resume_from:
-                    if sel_es:
+                    if sel_es or rollback:
                         digest = os.path.join(
                             out_root, "steps", f"step_{global_step:04d}", "trajectory_digest.json"
                         )
@@ -1644,6 +1671,8 @@ class ReflACTTrainer:
                                 step_buffer.append(json.load(stream))
                     continue
 
+                if rollback:
+                    rollback.checkpoint(global_step - 1, get_token_summary())
                 step_t0 = time.time()
                 step_dir = os.path.join(out_root, "steps", f"step_{global_step:04d}")
                 os.makedirs(step_dir, exist_ok=True)
@@ -2917,6 +2946,8 @@ class ReflACTTrainer:
         )
 
         # ── Final test evaluation (valid_unseen) ─────────────────────────
+        if rollback:
+            rollback.checkpoint(global_step, get_token_summary())
         record_phase_usage("train_dev")
         baseline_test_hard = None
         baseline_test_soft = None
@@ -3071,6 +3102,10 @@ class ReflACTTrainer:
             "total_wall_time_s": round(total_wall, 1),
             "token_summary": token_summary,
         }
+        if rollback:
+            summary.update(resume=rollback.info, segment_token_summary=token_summary,
+                           token_summary=rollback.combined(token_summary),
+                           phase_token_usage_complete=True)
         if keep_ratio is not None:
             groups = write_global_group_summary(out_root, train_pool_size)
             summary["training_sampling"] = groups["training_sampling"]

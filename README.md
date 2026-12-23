@@ -147,3 +147,22 @@ run_skillcome searchqa full 42
 | `phase_token_usage.json` | `train_dev` 为训练与验证用量，前测和后测分别记录 |
 | `test_eval_baseline/results.jsonl` | 初始 skill 的逐题结果 |
 | `test_eval/results.jsonl` | 最佳 skill 的逐题结果 |
+
+## 5. 可选：从指定训练步恢复
+
+默认不设置这两个变量，普通训练和原有的同目录重启流程保持不变。要重做某一步，请先确认原进程已经停止，再用第 3 节的函数启动到独立的新目录。以下示例保留第 1–33 步，从第 34 步的第一轮采样开始，跑满 84 步后自动评测 test。
+
+```bash
+(
+  export SKILLCOME_RESUME_FROM="/absolute/path/to/previous_run"
+  export SKILLCOME_RESUME_STEP=34
+  TRACE=1
+  run_skillcome bird full 42
+)
+```
+
+- 步号从 1 开始，以**首次受影响的步骤**为准。若只需重新测 test，可用总步数加一。若上一轮末尾的慢更新或 Meta Skill 未完整落盘，请从该轮最后一个训练步重做。
+- 适用于本仓库的分组双记忆 QA / BIRD 配置（普通 patch、固定调度、单批累积、无训练级早停），包括全量、ESV 与固定随机采样。模型标识、数据、种子、并发、超时、编辑与采样设置沿用原实验。脚本不修改原目录。目标目录必须独立且为空，允许启动器写入的 `commit.txt`、`run.log` 和划分清单。
+- 恢复会回放有效步骤的分组、反思记忆、编辑预算、验证历史和轮末结果。部分完成的步骤及其后续输出均不沿用。新旧 Trace 分段保留，按新目录的 `resume.json` 中的 `source` 和 `first_redone_step` 追溯。迁移时保留各段原目录和文件时间。
+- 旧实验须保留原始 Trace 和原始时间戳。历史阶段没有逐步累计计数时，通过截至有效步骤（含轮末更新）的 Trace 回算，并与步内计数交叉核对。迟到回执可能带来边界误差。显式续跑后另存 `resume_usage/` 累计计数，供下一次恢复。若要回退到更早一段，请指定该段的源目录。
+- `phase_token_usage.json` 的 `train_dev` 和 `summary.json` 的 `token_summary` 已包含有效历史消耗，不要再次累加旧目录。前后测只计新进程，`segment_token_summary` 和耗时仅含本次运行。重做步骤在旧进程产生的费用不计入有效实验成本。
