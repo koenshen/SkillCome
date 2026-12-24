@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,7 @@ class OfflineQA(SearchQAAdapter):
         super().__init__(split_dir=str(split), split_mode="split_dir")
         self.run = run
         self.calls = 0
+        self.lock = threading.Lock()
         self.inputs = {}
         self.test_skills = {}
 
@@ -44,14 +46,16 @@ class OfflineQA(SearchQAAdapter):
         (self.run / "traces").mkdir(exist_ok=True)
         rows = []
         for item in env_manager:
-            self.calls += 1
+            with self.lock:
+                self.calls += 1
+                call_id = str(self.calls)
             correct = path.name == "repeat_01" or "edit 1" in skill_content
             if path.name == "repeat_00":
                 correct = False
             rows.append(dict(id=item["id"], question=item["question"], hard=int(correct),
                              soft=float(correct), agent_ok=True, response="x", predicted_answer="x"))
             receipt = dict(timestamp=datetime.now(timezone.utc).isoformat(), stage="rollout",
-                           call_id=str(self.calls), usage=dict(prompt_tokens=2, completion_tokens=1))
+                           call_id=call_id, usage=dict(prompt_tokens=2, completion_tokens=1))
             with (self.run / "traces/target.jsonl").open("a") as f:
                 f.write(json.dumps(receipt) + "\n")
         (path / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
@@ -89,7 +93,7 @@ class ResumeTests(unittest.TestCase):
         env = patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
-        for k in ("SKILLCOME_RESUME_FROM", "SKILLCOME_RESUME_STEP", "LLM_TRACE_DIR"):
+        for k in ("SKILLCOME_PARALLEL_ROLLOUT", "SKILLCOME_RESUME_FROM", "SKILLCOME_RESUME_STEP", "LLM_TRACE_DIR"):
             os.environ.pop(k, None)
 
     def train(self, name, src=None, first=None, **options):
@@ -132,11 +136,19 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(result["total_steps"], 8)
 
     def test_replay(self):
+        self.check_replay(parallel=False)
+
+    def test_serial_to_parallel_and_back(self):
+        self.check_replay(parallel=True)
+
+    def check_replay(self, parallel):
         for arm, opts in (("full", {}), ("half", dict(sampling_mode="fixed_random",
                           fixed_keep_ratio=0.5, selection_early_stop=True)),
                           ("quarter", dict(sampling_mode="fixed_random", fixed_keep_ratio=0.25,
                                            fixed_budget="cumulative", selection_early_stop=True))):
             with self.subTest(arm=arm), patch.dict(os.environ):
+                if parallel:
+                    opts.update(rollouts_per_item=8, rollout_budget_per_step=32, min_valid_rollouts=6)
                 old, control, expected, before = self.train(arm, **opts)
                 # Simulate failure after uncommitted work has already modified both banks.
                 # Separate the retained receipts from the suffix independently of test speed.
@@ -151,7 +163,10 @@ class ResumeTests(unittest.TestCase):
                                                                timezone.utc).isoformat()
                 trace.write_text("".join(json.dumps(a) + "\n" for a in receipts))
                 initial = {f: f.stat().st_mtime_ns for f in old.rglob("*")}
-                mid, resumed, got, after = self.train(arm + "-resume", arm, 4, **opts)
+                flag = "1" if parallel else "0"
+                with patch.dict(os.environ, SKILLCOME_PARALLEL_ROLLOUT=flag):
+                    mid, resumed, got, after = self.train(arm + "-resume", arm, 4, **opts)
+                self.assertFalse(hasattr(resumed, "_rollout_executor"))
                 self.assertEqual(after, {s: ctx for s, ctx in before.items() if s >= 4})
                 self.assertTrue(any(after.values()))
                 self.assertEqual(resumed.inputs, {s: v for s, v in control.inputs.items() if s >= 4})

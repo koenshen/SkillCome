@@ -366,6 +366,7 @@ def run_batch(
     diagnostic_trace_context_by_id: dict[str, str] | None = None,
     task_timeout: int = 600,
     max_context_chars: int = _MAX_CONTEXT_CHARS,
+    executor: ThreadPoolExecutor | None = None,
 ) -> list[dict]:
     """Run QA agent on all items with ThreadPoolExecutor. Resume-aware."""
     task_timeout = max(int(task_timeout), int(exec_timeout) + 60)
@@ -440,7 +441,7 @@ def run_batch(
         )
 
     with open(results_path, "a") as outf:
-        ex = ThreadPoolExecutor(max_workers=workers)
+        ex = executor if executor is not None else ThreadPoolExecutor(max_workers=workers)
         quota_exhausted = False
         try:
             futs = {ex.submit(_run_one, it): it for it in pending}
@@ -491,6 +492,7 @@ def run_batch(
             quota_exhausted = True
             raise
         finally:
-            ex.shutdown(wait=quota_exhausted, cancel_futures=True)
+            if executor is None:
+                ex.shutdown(wait=quota_exhausted, cancel_futures=True)
 
     return results

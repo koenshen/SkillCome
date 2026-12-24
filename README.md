@@ -166,3 +166,18 @@ run_skillcome searchqa full 42
 - 恢复会回放有效步骤的分组、反思记忆、编辑预算、验证历史和轮末结果。部分完成的步骤及其后续输出均不沿用。新旧 Trace 分段保留，按新目录的 `resume.json` 中的 `source` 和 `first_redone_step` 追溯。迁移时保留各段原目录和文件时间。
 - 旧实验须保留原始 Trace 和原始时间戳。历史阶段没有逐步累计计数时，通过截至有效步骤（含轮末更新）的 Trace 回算，并与步内计数交叉核对。迟到回执可能带来边界误差。显式续跑后另存 `resume_usage/` 累计计数，供下一次恢复。若要回退到更早一段，请指定该段的源目录。
 - `phase_token_usage.json` 的 `train_dev` 和 `summary.json` 的 `token_summary` 已包含有效历史消耗，不要再次累加旧目录。前后测只计新进程，`segment_token_summary` 和耗时仅含本次运行。重做步骤在旧进程产生的费用不计入有效实验成本。
+
+## 6. 可选：首轮完成后并行采样
+
+仅当 `SKILLCOME_PARALLEL_ROLLOUT=1` 时启用。沿用第 3 节的函数及原有 `SKILLOPT_WORKERS`，无需另设并发数。例如在 BIRD 上启用一次：
+
+```bash
+(
+  export SKILLCOME_PARALLEL_ROLLOUT=1
+  run_skillcome bird full 42
+)
+```
+
+- 适用于 BIRD 和 SearchQA 系列。先独立完成 `repeat_00`，再并行调度 `repeat_01` 至 `repeat_07`。每组共用一个答题线程池，24 个 workers 表示最多同时执行 24 个答题任务。排队时间不计入整题超时。已超时但仍在返回的请求继续占用线程，迟到的结果不替换已记录的超时。
+- 每轮仍独立保存答卷，汇总按轮次编号，同一轮内沿用原有的返回顺序。基础轮次全部结束后，按原规则补采。反思、双重记忆、Dev 和 Test 的阶段顺序不变。实际请求延迟、同轮返回顺序及超时情况可能影响反思输入和 token 消耗。
+- 可与第 5 节的整步恢复组合。在同一个子 Shell 中设置恢复变量和并行开关即可。执行模式写入 `run.log`，不改变算法配置的恢复校验。未设置开关或设置为 `0` 时按原版逐轮执行。

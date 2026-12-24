@@ -374,10 +374,8 @@ def run_grouped_rollout(
 ) -> GroupedRollout:
     """Run the same unique item batch repeatedly in isolated directories.
 
-    Repeats are intentionally executed as repeat waves.  Each wave delegates
-    concurrency to the unmodified environment adapter, so existing worker and
-    rate-limit settings remain authoritative and no second worker knob is
-    introduced.
+    By default each repeat finishes before the next one starts. The opt-in
+    scheduler overlaps only subsequent repeats and keeps the same worker cap.
     """
     if rollouts_per_item <= 0:
         raise ValueError("rollouts_per_item must be positive")
@@ -396,18 +394,28 @@ def run_grouped_rollout(
     os.makedirs(out_dir, exist_ok=True)
     all_rows: list[dict] = []
     retry_attempts: dict[str, int] = {}
+    parallel = os.environ.get("SKILLCOME_PARALLEL_ROLLOUT") == "1"
+    if parallel:
+        from skillopt.group_relative.parallel_rollout import parallel_repeats
+
+        print(f"      [group rollout] serial first, parallel tail, workers={adapter.workers}")
+        waves = parallel_repeats(adapter, env_manager, skill_content, out_dir,
+                                 rollouts_per_item, use_eval_feedback)
     for repeat_idx in range(rollouts_per_item):
         repeat_dir = os.path.join(out_dir, f"repeat_{repeat_idx:02d}")
-        print(
-            f"      [group rollout] repeat={repeat_idx + 1}/{rollouts_per_item} "
-            f"out={repeat_dir}"
-        )
-        repeat_rows = adapter.rollout(
-            env_manager,
-            skill_content,
-            repeat_dir,
-            use_eval_feedback=use_eval_feedback,
-        )
+        if parallel:
+            repeat_rows = waves[repeat_idx]
+        else:
+            print(
+                f"      [group rollout] repeat={repeat_idx + 1}/{rollouts_per_item} "
+                f"out={repeat_dir}"
+            )
+            repeat_rows = adapter.rollout(
+                env_manager,
+                skill_content,
+                repeat_dir,
+                use_eval_feedback=use_eval_feedback,
+            )
         all_rows.extend(
             _annotate_rows(
                 repeat_rows,

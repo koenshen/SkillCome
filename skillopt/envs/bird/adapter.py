@@ -16,6 +16,8 @@ TASK_TYPES = ["simple", "moderate", "challenging"]
 class BirdAdapter(EnvAdapter):
     """Single-turn text-to-SQL on BIRD, scored by execution accuracy."""
 
+    supports_shared_rollouts = True
+
     def __init__(
         self,
         split_dir: str = "",
@@ -86,6 +88,7 @@ class BirdAdapter(EnvAdapter):
             exec_timeout=self.exec_timeout,
             sql_timeout=self.sql_timeout,
             workers=self.workers,
+            executor=getattr(self, "_rollout_executor", None),
             max_completion_tokens=self.max_completion_tokens,
             task_timeout=kwargs.get("task_timeout", 0),
             diagnostic_mode=kwargs.get("diagnostic_mode", False),

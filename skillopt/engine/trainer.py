@@ -635,6 +635,14 @@ class ReflACTTrainer:
 
     def train(self) -> dict:
         """Execute the full ReflACT training loop. Returns summary dict."""
+        if os.environ.get("SKILLCOME_PARALLEL_ROLLOUT") == "1" and self.cfg.get("group_relative_enabled"):
+            from skillopt.group_relative.parallel_rollout import shared_workers
+
+            with shared_workers(self.adapter):
+                return self._train()
+        return self._train()
+
+    def _train(self) -> dict:
         cfg = self.cfg
         adapter = self.adapter
         out_root = cfg["out_root"]

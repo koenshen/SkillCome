@@ -166,6 +166,7 @@ def run_batch(
     diagnostic_mode: bool = False,
     diagnostic_instruction: str = "",
     task_timeout: int = 0,
+    executor: ThreadPoolExecutor | None = None,
 ) -> list[dict]:
     """Run all items with a thread pool. Resume-aware via ``results.jsonl``."""
     if is_target_exec_backend():
@@ -222,7 +223,7 @@ def run_batch(
         )
 
     with open(results_path, "a", encoding="utf-8") as outf:
-        ex = ThreadPoolExecutor(max_workers=workers)
+        ex = executor if executor is not None else ThreadPoolExecutor(max_workers=workers)
         quota_exhausted = False
         try:
             futs = {ex.submit(_run_one, it): it for it in pending}
@@ -271,6 +272,7 @@ def run_batch(
             quota_exhausted = True
             raise
         finally:
-            ex.shutdown(wait=quota_exhausted, cancel_futures=True)
+            if executor is None:
+                ex.shutdown(wait=quota_exhausted, cancel_futures=True)
 
     return results

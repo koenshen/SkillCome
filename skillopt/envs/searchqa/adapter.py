@@ -15,6 +15,8 @@ from skillopt.model import get_target_backend
 class SearchQAAdapter(EnvAdapter):
     """SearchQA environment adapter."""
 
+    supports_shared_rollouts = True
+
     def __init__(
         self,
         split_dir: str = "",
@@ -89,6 +91,7 @@ class SearchQAAdapter(EnvAdapter):
             max_turns=self.max_turns,
             exec_timeout=self.exec_timeout,
             workers=self.workers,
+            executor=getattr(self, "_rollout_executor", None),
             max_completion_tokens=self.max_completion_tokens,
             max_context_chars=self.max_context_chars,
             diagnostic_mode=kwargs.get("diagnostic_mode", False),
