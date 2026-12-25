@@ -121,12 +121,51 @@ def _check_bank(path, bank, keep):
     _check(rebuilt == expected, f"inconsistent {path.name} through step {keep}")
 
 
+_MIGRATION_FIELDS = ("target_model", "optimizer_model", "workers", "analyst_workers")
+
+
+def _siliconflow_migration(old, cfg):
+    """Allow one explicit GLM migration. Never serialize credentials or arbitrary URLs."""
+    from skillopt.model import azure_openai
+
+    source = "z-ai/glm-5.3-flash"
+    target = "zai-org/GLM-5.3-Flash"
+    endpoint = "https://api.siliconflow.cn/v1"
+    for role in ("target", "optimizer"):
+        field = f"{role}_model"
+        _check(old.get(field) == source and cfg.get(field) == target,
+               f"unsupported SiliconFlow migration for {field}")
+        # Inspect the resolved client settings: role-specific endpoints can override
+        # the shared endpoint and legacy config.json files usually omit both.
+        client = azure_openai._role_config(role)
+        _check(cfg.get(f"{role}_backend") == "openai_chat"
+               and client["auth_mode"] in ("openai_compatible", "compat", "openai")
+               and client["endpoint"].rstrip("/") == endpoint,
+               f"expected SiliconFlow OpenAI-compatible endpoint for {role}")
+    for name in ("workers", "analyst_workers"):
+        _check(all(type(c.get(name)) is int and c[name] > 0 for c in (old, cfg)),
+               f"{name} must be a positive integer")
+    # A legacy run may have set the source URL only in its environment.
+    # Keep the operator's declaration separate from verified runtime settings.
+    declared = os.environ.get("SKILLCOME_RESUME_SOURCE_CHANNEL")
+    _check(declared in (None, "apicz"), "unknown source channel")
+    return {
+        "source": {k: old[k] for k in _MIGRATION_FIELDS},
+        "declared_source_channel": declared,
+        "destination": {k: cfg[k] for k in _MIGRATION_FIELDS},
+        "destination_endpoint": endpoint,
+    }
+
+
 class Rollback:
     def __init__(self, output):
         src = os.environ.get("SKILLCOME_RESUME_FROM", "").strip()
         step = os.environ.get("SKILLCOME_RESUME_STEP", "").strip()
         _check(src and step.isdecimal() and int(step) > 0,
                "set both SKILLCOME_RESUME_FROM and SKILLCOME_RESUME_STEP (first step to redo)")
+        flag = os.environ.get("SKILLCOME_RESUME_SILICONFLOW", "0")
+        _check(flag in ("0", "1"), "SKILLCOME_RESUME_SILICONFLOW must be 0 or 1")
+        self.siliconflow = flag == "1"
         self.keep = int(step) - 1
         self.src = Path(src).expanduser().resolve(strict=True)
         self.dst = Path(output).resolve()
@@ -215,7 +254,11 @@ class Rollback:
 
     def prepare(self, cfg, initial, panel, sampler, failure, scheduler):
         old = _read(self.src / "config.json")
-        diff = sorted(k for k in old.keys() | cfg.keys() if k != "out_root"
+        migration = _siliconflow_migration(old, cfg) if self.siliconflow else None
+        allowed = {"out_root"}
+        if migration:
+            allowed.update(_MIGRATION_FIELDS)
+        diff = sorted(k for k in old.keys() | cfg.keys() if k not in allowed
                       and not k.endswith("api_key") and old.get(k) != cfg.get(k))
         _check(not diff, f"configuration mismatch: {diff}")
         _check(cfg["env"] in ("searchqa", "bird") and sampler is not None and failure is not None
@@ -308,6 +351,8 @@ class Rollback:
         self.info = dict(source=str(self.src), first_redone_step=self.keep + 1, retained_steps=self.keep,
                          scheduler_steps=self.scheduler_steps, retained_train_dev=self.usage["_total"],
                          accounting=method)
+        if migration:
+            self.info["siliconflow_migration"] = migration
         if method == "legacy_trace":
             self.info["trace_cutoff_file"] = str(cutoff.relative_to(self.src))
             self.info["trace_cutoff_mtime_ns"] = cutoff.stat().st_mtime_ns

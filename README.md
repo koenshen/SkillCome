@@ -167,6 +167,34 @@ run_skillcome searchqa full 42
 - 旧实验须保留原始 Trace 和原始时间戳。历史阶段没有逐步累计计数时，通过截至有效步骤（含轮末更新）的 Trace 回算，并与步内计数交叉核对。迟到回执可能带来边界误差。显式续跑后另存 `resume_usage/` 累计计数，供下一次恢复。若要回退到更早一段，请指定该段的源目录。
 - `phase_token_usage.json` 的 `train_dev` 和 `summary.json` 的 `token_summary` 已包含有效历史消耗，不要再次累加旧目录。前后测只计新进程，`segment_token_summary` 和耗时仅含本次运行。重做步骤在旧进程产生的费用不计入有效实验成本。
 
+### 5.1 GLM-5.3-Flash 从原渠道迁移至 SiliconFlow
+
+仅在本次恢复时设置 `SKILLCOME_RESUME_SILICONFLOW=1`。默认关闭，普通恢复仍严格核对模型和并发。启用时必须同时指定旧目录和重做步号，避免误从头训练。
+
+- 答题和优化器必须同时从 `z-ai/glm-5.3-flash` 切换为 `zai-org/GLM-5.3-Flash`，两个角色实际使用的 OpenAI 兼容端点都须为 `https://api.siliconflow.cn/v1`。允许修改正整数 `workers` 和 `analyst_workers`。其余配置沿用第 5 节校验。
+- `resume.json` 的 `siliconflow_migration` 记录迁移前后的模型、并发和新端点。旧配置未必保存端点，可用 `SKILLCOME_RESUME_SOURCE_CHANNEL=apicz` 声明原渠道，省略时记为 `null`。此声明只用于追溯，不参与请求路由。迁移记录不含密钥。
+- 切换渠道或并发可能改变输出、延迟及超时情况。旧结果和 Trace 保留在原目录，新 Trace 写入新目录。之后从新目录按相同模型和并发继续恢复时，关闭迁移开关。
+
+先按第 2、3 节设置输出上限并定义 `run_skillcome`。以下示例保留 TriviaQA Original、Seed 44 的前 128 步，从第 129 步继续至第 160 步，随后自动测 Test。
+
+```bash
+(
+  export SKILLCOME_RESUME_FROM="/absolute/path/to/previous_run"
+  export SKILLCOME_RESUME_STEP=129
+  export SKILLCOME_RESUME_SILICONFLOW=1
+  export SKILLCOME_RESUME_SOURCE_CHANNEL=apicz
+  export OPENAI_COMPATIBLE_BASE_URL="https://api.siliconflow.cn/v1"
+  export OPENAI_COMPATIBLE_MODEL="zai-org/GLM-5.3-Flash"
+  read -rsp 'SiliconFlow API key: ' OPENAI_COMPATIBLE_API_KEY || exit 1
+  echo
+  export OPENAI_COMPATIBLE_API_KEY
+  export SKILLOPT_WORKERS=24
+  export SKILLCOME_PARALLEL_ROLLOUT=1
+  TRACE=1
+  run_skillcome triviaqa full 44
+)
+```
+
 ## 6. 可选：首轮完成后并行采样
 
 仅当 `SKILLCOME_PARALLEL_ROLLOUT=1` 时启用。沿用第 3 节的函数及原有 `SKILLOPT_WORKERS`，无需另设并发数。例如在 BIRD 上启用一次：

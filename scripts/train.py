@@ -91,7 +91,8 @@ def main() -> int:
             except ValueError:
                 pass
         cfg[key] = value
-    if "SKILLCOME_RESUME_FROM" in os.environ or "SKILLCOME_RESUME_STEP" in os.environ:
+    if ("SKILLCOME_RESUME_FROM" in os.environ or "SKILLCOME_RESUME_STEP" in os.environ
+            or os.environ.get("SKILLCOME_RESUME_SILICONFLOW", "0") != "0"):
         # Validate before register_fixed_splits writes anything into out_root.
         from skillopt.engine.resume import Rollback
         Rollback(cfg["out_root"])
