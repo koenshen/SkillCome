@@ -83,6 +83,8 @@ def main() -> int:
         cfg["data_root"] = str(Path(args.data_root).resolve())
     for item in args.cfg_options:
         key, value = item.split("=", 1)
+        if key == "optimizer.selection_budget_multiplier":
+            key = "selection_budget_multiplier"
         if value.lower() in {"true", "false"}:
             value = value.lower() == "true"
         else:

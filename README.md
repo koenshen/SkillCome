@@ -30,10 +30,11 @@
 | 策略参数 | 每步训练取题 | Dev |
 |---|---|---|
 | `full` | 原版，每步 10 题 | 完整验证 |
+| `esv` | 全量 | ESV，每 4 题检查一次能否提前拒绝 |
 | `rts025` | 严格 25%，按累计预算交替取 2、3 题 | ESV，每 4 题检查一次能否提前拒绝 |
 | `rts050` | 固定 50%，每步 5 题 | 同上 |
 
-- 每道入选题计划生成 8 次作答。三种策略都保留原有更新步数，关闭整段训练早停。BIRD 最后一批补齐至 10 个位置。
+- 每道入选题计划生成 8 次作答。四种策略都保留原有更新步数，关闭整段训练早停。BIRD 最后一批补齐至 10 个位置。
 - 训练种子依次用 `42`、`43`、`44`。同一轮对照用相同的 `seed`，固定数据划分不变。4 个 epoch 合起来覆盖一次完整训练题单，RTS 在各批次中取子集。
 - `SKILLOPT_WORKERS=24` 同时设置答题和反思并发。BIRD 通过 `--cfg-options sql_timeout=300` 覆盖默认的 30 秒。
 
@@ -68,7 +69,7 @@ Trace 可选，使用上述网关时建议开启。`TRACE=1` 让下方函数为�
 ```bash
 run_skillcome() (
   BENCH=${1:-} ARM=${2:-} SEED=${3:-}
-  [[ $# == 3 && $SEED =~ ^(42|43|44)$ ]] || { echo "用法：run_skillcome 任务 策略 42|43|44"; exit 1; }
+  [[ ( $# == 3 || $# == 4 ) && $SEED =~ ^(42|43|44)$ ]] || { echo "用法：run_skillcome 任务 策略 42|43|44 [选择倍率]"; exit 1; }
   case "$BENCH" in
     searchqa) SIZE=400 ;;
     triviaqa) SIZE=1600 ;;
@@ -77,10 +78,16 @@ run_skillcome() (
   esac
   case "$ARM" in
     full)   OPTS=(selection_early_stop=false sampling_mode=all) ;;
+    esv)    OPTS=(selection_early_stop=true sampling_mode=all) ;;
     rts025) OPTS=(selection_early_stop=true sampling_mode=fixed_random fixed_keep_ratio=0.25 fixed_budget=cumulative) ;;
     rts050) OPTS=(selection_early_stop=true sampling_mode=fixed_random fixed_keep_ratio=0.5) ;;
-    *) echo "策略可选 full、rts025、rts050"; exit 1 ;;
+    *) echo "策略可选 full、esv、rts025、rts050"; exit 1 ;;
   esac
+  if [[ $# == 4 ]]; then
+    [[ $4 =~ ^[1-9][0-9]*$ ]] || { echo "选择倍率须为正整数"; exit 1; }
+    OPTS+=("selection_budget_multiplier=$4")
+    ARM="${ARM}_selx$4"
+  fi
   : "${OPENAI_COMPATIBLE_API_KEY:?请先输入聊天网关密钥}"
   : "${OPENAI_COMPATIBLE_MODEL:?请先执行第 2 节的配置命令}"
   ROOT=/mnt/sdd3/xuancheng/code/github
@@ -162,6 +169,19 @@ run_skillcome searchqa full 42
 | `phase_token_usage.json` | `train_dev` 为训练与验证用量，前测和后测分别记录 |
 | `test_eval_baseline/results.jsonl` | 初始 skill 的逐题结果 |
 | `test_eval/results.jsonl` | 最佳 skill 的逐题结果 |
+
+### 4.1 可选：只扩大编辑选择预算
+
+第 3 节的函数可接收第四个参数，省略或填 `1` 沿用原预算。以下两组均启用 ESV，一组保留 25% 训练样本，另一组使用全部训练样本。`full` 仍表示全量训练和完整验证。
+
+```bash
+run_skillcome searchqa rts025 42 4
+run_skillcome searchqa esv 42 4
+```
+
+直接调用 `scripts/train.py` 时，在 `--cfg-options` 后追加 `selection_budget_multiplier=4`。YAML 中对应 `optimizer.selection_budget_multiplier`。倍率须为正整数，放大时使用固定、非自主的调度方式。
+
+倍率在调度取整前作用于选择上限。默认余弦调度从 4 降到 2，2×、4×、8× 分别为 8→4、16→8、32→16。普通反思每个小批次和对比反思每个混合组仍各自最多生成 4 条建议。不同倍率使用独立结果目录，续跑时保持倍率一致。可在 `history.json` 中核对每次选择的 `edit_budget`、`n_edits_merged` 和 `n_edits_ranked`。
 
 ## 5. 可选：从指定训练步恢复
 

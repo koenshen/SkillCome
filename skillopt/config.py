@@ -119,6 +119,7 @@ _FLATTEN_MAP: dict[str, str] = {
     "gradient.max_analyst_rounds": "max_analyst_rounds",
     "optimizer.learning_rate": "edit_budget",
     "optimizer.min_learning_rate": "min_edit_budget",
+    "optimizer.selection_budget_multiplier": "selection_budget_multiplier",
     "optimizer.lr_scheduler": "lr_scheduler",
     "optimizer.lr_control_mode": "lr_control_mode",
     "optimizer.skill_update_mode": "skill_update_mode",

@@ -681,9 +681,14 @@ class ReflACTTrainer:
                        or cfg.get("gate_accept_equal", False) or int(cfg.get("selection_eval_repeats", 1)) != 1
                        or screen_batch < 1):
             raise ValueError("Screening requires single-pass QA or BIRD with a strict binary hard-score gate and positive batch size")
+        multiplier = cfg.get("selection_budget_multiplier", 1)
+        if type(multiplier) is not int or multiplier < 1:
+            raise ValueError("selection_budget_multiplier must be a positive integer")
         if not fresh_run:
             with open(os.path.join(out_root, "config.json")) as stream:
                 prior_cfg = json.load(stream)
+            if prior_cfg.get("selection_budget_multiplier", 1) != multiplier:
+                raise ValueError("Cannot change selection_budget_multiplier on resume")
             if prior_cfg.get("sampling_mode", "all") != mode:
                 raise ValueError("Cannot change sampling_mode on resume")
             if keep_ratio is not None:
@@ -962,6 +967,8 @@ class ReflACTTrainer:
         lr_control_mode = _normalise_lr_control_mode(cfg.get("lr_control_mode", "fixed"))
         if is_full_rewrite_minibatch_mode(update_mode):
             lr_control_mode = "none"
+        if multiplier != 1 and (lr_control_mode != "fixed" or cfg.get("lr_scheduler") == "autonomous"):
+            raise ValueError("selection_budget_multiplier requires a fixed, non-autonomous schedule")
         longitudinal_pair_policy = _normalise_longitudinal_pair_policy(
             cfg.get("longitudinal_pair_policy", "mixed")
         )
@@ -1246,12 +1253,17 @@ class ReflACTTrainer:
                 fixed_budget=fixed_budget,
             )
 
+        # Scale before rounding. Both reflection paths still use the original edit_budget.
         scheduler = build_scheduler(
             mode=cfg.get("lr_scheduler", "constant"),
-            max_lr=cfg["edit_budget"],
-            min_lr=cfg.get("min_edit_budget", 2),
+            max_lr=cfg["edit_budget"] * multiplier,
+            min_lr=cfg.get("min_edit_budget", 2) * multiplier,
             total_steps=total_steps,
         )
+        if multiplier != 1:
+            print(f"  [config] selection_budget_multiplier={multiplier} "
+                  f"selection_max={scheduler.max_lr} selection_min={scheduler.min_lr} "
+                  f"reflection_budget={cfg['edit_budget']}")
 
         # Fixed training pool: base seeds (each seed = one deterministic batch)
         if dataloader is not None:
@@ -1399,6 +1411,11 @@ class ReflACTTrainer:
             current_origin = "initial_skill"
             best_origin = "initial_skill"
             resume_from = 1
+
+        if multiplier != 1 and not rollback and resume_from > 1:
+            # Steps without proposals did not advance the selection schedule.
+            selected_steps = sum(r.get("edit_budget") is not None for r in history if r["step"] < resume_from)
+            scheduler.load_state_dict({"current_step": selected_steps})
 
         stopped_step = next((r["step"] for r in history if r.get("train_early_stop", {}).get("stop")), None)
         inherited_gate_scores = dict((runtime_state or {}).get("inherited_gate_scores", {}))

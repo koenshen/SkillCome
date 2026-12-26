@@ -258,6 +258,8 @@ class Rollback:
         allowed = {"out_root"}
         if migration:
             allowed.update(_MIGRATION_FIELDS)
+        if old.get("selection_budget_multiplier", 1) == cfg.get("selection_budget_multiplier", 1):
+            allowed.add("selection_budget_multiplier")
         diff = sorted(k for k in old.keys() | cfg.keys() if k not in allowed
                       and not k.endswith("api_key") and old.get(k) != cfg.get(k))
         _check(not diff, f"configuration mismatch: {diff}")

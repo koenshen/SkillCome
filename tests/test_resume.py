@@ -129,6 +129,88 @@ class ResumeTests(unittest.TestCase):
             summary = ReflACTTrainer(cfg, qa).train()
         return dest, qa, summary, contexts
 
+    def test_selection_only_scales_after_both_reflections(self):
+        from scripts import train
+
+        # Eight selection steps. Scaling the endpoints differs from scaling rounded budgets.
+        schedules = {1: [4, 4, 3, 3, 3, 2, 2, 2], 2: [8, 7, 7, 6, 5, 5, 4, 4],
+                     4: [16, 15, 14, 12, 10, 9, 8, 8], 8: [31, 30, 27, 24, 21, 18, 17, 16]}
+        pool = [{"op": "append", "content": f"edit {i}"} for i in range(10)]
+        proposal = {"source_type": "success", "patch": {"edits": pool[:1]}}
+        ranking = json.dumps({"selected_indices": list(range(10))})
+        for scale in (None, 1, 2, 4, 8):
+            dest = self.root / f"cli-{scale}"
+            qa = OfflineQA(self.split, dest)
+            argv = ["train.py", "--benchmark", "searchqa", "--config", str(ROOT / "configs/group_method/searchqa.yaml"),
+                    "--target-model", "offline", "--split-dir", str(self.split), "--out-root", str(dest),
+                    "--cfg-options", f"skill_init={self.root / 'seed.md'}", "train_size=32", "batch_size=4",
+                    "rollouts_per_item=2", "rollout_budget_per_step=8", "min_valid_rollouts=2",
+                    "selection_early_stop=true", "use_slow_update=false", "use_meta_skill=false"]
+            quarter = scale in (4, 8)
+            if quarter:
+                argv += ["sampling_mode=fixed_random", "fixed_keep_ratio=0.25", "fixed_budget=cumulative"]
+            if scale is not None:
+                prefix = "optimizer." if scale == 8 else ""
+                argv.append(f"{prefix}selection_budget_multiplier={scale}")
+            with (self.subTest(scale=scale), patch.object(sys, "argv", argv), patch("builtins.print"),
+                  patch.object(SearchQAAdapter, "rollout", side_effect=qa.rollout),
+                  patch("skillopt.envs.searchqa.adapter.run_minibatch_reflect", return_value=[proposal]) as ordinary,
+                  patch("skillopt.group_relative.reflect._run_one_group", return_value=None) as contrast,
+                  patch("skillopt.engine.trainer.merge_patches", return_value={"edits": pool}),
+                  patch("skillopt.optimizer.clip.chat_optimizer", return_value=(ranking, {})) as rank):
+                self.assertEqual(train.main(), 0)
+                for reflect in (ordinary, contrast):
+                    self.assertTrue(reflect.called)
+                    self.assertEqual({c.kwargs["edit_budget"] for c in reflect.call_args_list}, {4})
+                cfg = read(dest / "config.json")
+                self.assertEqual((cfg["edit_budget"], cfg["min_edit_budget"]), (4, 2))
+                self.assertEqual(cfg.get("selection_budget_multiplier"), scale)
+                history = read(dest / "history.json")
+                self.assertEqual([r["rollout_n"] for r in history], [2 if quarter else 8] * 8)
+                expected = schedules[scale or 1]
+                self.assertEqual([r["edit_budget"] for r in history], expected)
+                self.assertEqual([r["n_edits_ranked"] for r in history], [min(b, 10) for b in expected])
+                self.assertEqual(rank.call_count, sum(b < 10 for b in expected))
+
+    def test_selection_budget_validation(self):
+        cfg = load_config(str(ROOT / "configs/group_method/triviaqa.yaml"),
+                          overrides=["optimizer.selection_budget_multiplier=4"])
+        self.assertEqual(flatten_config(cfg)["selection_budget_multiplier"], 4)
+        for value in (0, -1, True, 1.5, "2", None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "selection_budget_multiplier"):
+                self.train("invalid", selection_budget_multiplier=value)
+        for key in ("lr_control_mode", "lr_scheduler"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "selection_budget_multiplier"):
+                self.train("invalid", selection_budget_multiplier=2, **{key: "autonomous"})
+        self.assertFalse((self.root / "invalid/config.json").exists())
+
+    def test_scaled_restart_after_skipped_step(self):
+        reflect = OfflineQA.reflect
+
+        def interrupt(qa, results, skill, out_dir, **kwargs):
+            if Path(out_dir).name == "step_0004":
+                raise InterruptedError("offline interruption")
+            return reflect(qa, results, skill, out_dir, **kwargs)
+
+        with patch.object(OfflineQA, "reflect", interrupt), self.assertRaises(InterruptedError):
+            self.train("restart", selection_budget_multiplier=2)
+        dst, *_ = self.train("restart", selection_budget_multiplier=2)
+        # Step 2 had no proposals, so step 4 uses the third budget.
+        self.assertEqual([r.get("edit_budget") for r in read(dst / "history.json")],
+                         [8, None, 7, 7, 6, 5, 5, 4])
+
+    def test_selection_budget_resume(self):
+        src, *_ = self.train("scaled", selection_budget_multiplier=4)
+        before = read(src / "config.json")
+        with self.assertRaisesRegex(ValueError, "selection_budget_multiplier"):
+            self.train("scaled")
+        self.assertEqual(read(src / "config.json"), before)
+        with self.assertRaisesRegex(ValueError, "selection_budget_multiplier"):
+            self.train("changed", "scaled", 4, selection_budget_multiplier=2)
+        dst, *_ = self.train("restored", "scaled", 4, selection_budget_multiplier=4)
+        self.assertEqual([r.get("edit_budget") for r in read(dst / "history.json")],
+                         [r.get("edit_budget") for r in read(src / "history.json")])
+
     def test_default_never_imports_rollback(self):
         with patch.dict(sys.modules, {"skillopt.engine.resume": None}):
             run, _, result, _ = self.train("ordinary")
