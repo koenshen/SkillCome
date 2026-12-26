@@ -1,5 +1,20 @@
 # SkillCome · SearchQA、TriviaQA 与 BIRD
 
+> [!WARNING]
+> **统一数据划分要求**
+>
+> 所有对照实验必须使用 SkillOpt 的固定数据划分，确保题目 ID、顺序和内容一致。
+>
+> | Benchmark | Train | Val (Dev) | Test |
+> |---|---:|---:|---:|
+> | SearchQA | 400 | 200 | 1,400 |
+> | TriviaQA | 1,600 | 200 | 1,000 |
+> | BIRD | 834 | 200 | 500 |
+>
+> **禁止使用本仓库的 `data/searchqa/split/` 进行对照实验。** 该目录保留了原始版本的划分（200 / 200 / 1,400），题目与当前对照实验不同。
+>
+> 请按下方实验命令运行，从 `SkillOpt/data/` 下的 `searchqa_split/`、`triviaqa_split/` 和 `bird_split/` 读取对应数据。
+
 从每题的多次作答中比较成功与失败，更新 skill。训练结束后，在同一套 test 上评估初始 skill 和 dev 选出的最佳 skill。
 
 ## 1. 通用配置与特殊设置
