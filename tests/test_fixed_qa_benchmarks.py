@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import tempfile
@@ -75,7 +76,7 @@ class FixedQATest(unittest.TestCase):
         db_root = self.root / "db"
         database = db_root / "fixture" / "fixture.sqlite"
         database.parent.mkdir(parents=True)
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute("create table T (n integer)")
         reference = {}
         for part in ("train", "val", "test"):

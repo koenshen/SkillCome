@@ -122,26 +122,29 @@ def _check_bank(path, bank, keep):
 
 
 _MIGRATION_FIELDS = ("target_model", "optimizer_model", "workers", "analyst_workers")
+_GLM_DESTINATIONS = {
+    "siliconflow": ("zai-org/GLM-5.3-Flash", "https://api.siliconflow.cn/v1"),
+    "scnet": ("GLM-5.3-Flash-Event", "https://api.scnet.cn/api/llm/v1"),
+}
 
 
-def _siliconflow_migration(old, cfg):
-    """Allow one explicit GLM migration. Never serialize credentials or arbitrary URLs."""
+def _glm_migration(old, cfg, channel):
+    """Allow only the selected GLM route. Never serialize credentials or arbitrary URLs."""
     from skillopt.model import azure_openai
 
     source = "z-ai/glm-5.3-flash"
-    target = "zai-org/GLM-5.3-Flash"
-    endpoint = "https://api.siliconflow.cn/v1"
+    target, endpoint = _GLM_DESTINATIONS[channel]
     for role in ("target", "optimizer"):
         field = f"{role}_model"
         _check(old.get(field) == source and cfg.get(field) == target,
-               f"unsupported SiliconFlow migration for {field}")
+               f"unsupported {channel} migration for {field}")
         # Inspect the resolved client settings: role-specific endpoints can override
         # the shared endpoint and legacy config.json files usually omit both.
         client = azure_openai._role_config(role)
         _check(cfg.get(f"{role}_backend") == "openai_chat"
                and client["auth_mode"] in ("openai_compatible", "compat", "openai")
                and client["endpoint"].rstrip("/") == endpoint,
-               f"expected SiliconFlow OpenAI-compatible endpoint for {role}")
+               f"expected {channel} OpenAI-compatible endpoint for {role}")
     for name in ("workers", "analyst_workers"):
         _check(all(type(c.get(name)) is int and c[name] > 0 for c in (old, cfg)),
                f"{name} must be a positive integer")
@@ -163,9 +166,9 @@ class Rollback:
         step = os.environ.get("SKILLCOME_RESUME_STEP", "").strip()
         _check(src and step.isdecimal() and int(step) > 0,
                "set both SKILLCOME_RESUME_FROM and SKILLCOME_RESUME_STEP (first step to redo)")
-        flag = os.environ.get("SKILLCOME_RESUME_SILICONFLOW", "0")
-        _check(flag in ("0", "1"), "SKILLCOME_RESUME_SILICONFLOW must be 0 or 1")
-        self.siliconflow = flag == "1"
+        self.channel = os.environ.get("SKILLCOME_RESUME_CHANNEL")
+        _check(self.channel is None or self.channel in _GLM_DESTINATIONS,
+               "SKILLCOME_RESUME_CHANNEL must be siliconflow or scnet")
         self.keep = int(step) - 1
         self.src = Path(src).expanduser().resolve(strict=True)
         self.dst = Path(output).resolve()
@@ -254,10 +257,12 @@ class Rollback:
 
     def prepare(self, cfg, initial, panel, sampler, failure, scheduler):
         old = _read(self.src / "config.json")
-        migration = _siliconflow_migration(old, cfg) if self.siliconflow else None
+        migration = _glm_migration(old, cfg, self.channel) if self.channel else None
         allowed = {"out_root"}
         if migration:
-            allowed.update(_MIGRATION_FIELDS)
+            allowed.update(("target_model", "optimizer_model"))
+            if self.channel == "siliconflow":
+                allowed.update(("workers", "analyst_workers"))
         if old.get("selection_budget_multiplier", 1) == cfg.get("selection_budget_multiplier", 1):
             allowed.add("selection_budget_multiplier")
         diff = sorted(k for k in old.keys() | cfg.keys() if k not in allowed
@@ -354,7 +359,7 @@ class Rollback:
                          scheduler_steps=self.scheduler_steps, retained_train_dev=self.usage["_total"],
                          accounting=method)
         if migration:
-            self.info["siliconflow_migration"] = migration
+            self.info[f"{self.channel}_migration"] = migration
         if method == "legacy_trace":
             self.info["trace_cutoff_file"] = str(cutoff.relative_to(self.src))
             self.info["trace_cutoff_mtime_ns"] = cutoff.stat().st_mtime_ns

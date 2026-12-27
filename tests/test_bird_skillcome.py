@@ -1,6 +1,7 @@
 """Run SkillCome's native grouped and dev paths with deterministic SQL responses."""
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,7 +22,7 @@ class BirdSkillComeTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.db = self.root / "climate" / "climate.sqlite"
         self.db.parent.mkdir()
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("CREATE TABLE temps(city TEXT, degrees INTEGER)")
             db.executemany("INSERT INTO temps VALUES (?, ?)", [("A", 24), ("A", 24), ("B", 16)])
         self.gold = "SELECT city FROM temps WHERE degrees > 20"

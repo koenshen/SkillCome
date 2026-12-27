@@ -95,6 +95,17 @@ DEFAULT_PROTECTED_EDIT_RELOCATION = True
 DEFAULT_BOUNDED_SLOW_UPDATE = False
 
 
+def rollback_from_env(output):
+    """Check explicit resume settings before either entry point writes output."""
+    if os.environ.get("SKILLCOME_RESUME_SILICONFLOW", "0") != "0":
+        raise ValueError("Replace SKILLCOME_RESUME_SILICONFLOW with SKILLCOME_RESUME_CHANNEL=siliconflow")
+    if any(key in os.environ for key in ("SKILLCOME_RESUME_FROM", "SKILLCOME_RESUME_STEP",
+                                         "SKILLCOME_RESUME_CHANNEL")):
+        from skillopt.engine.resume import Rollback
+        return Rollback(output)
+    return None
+
+
 # ── Training schedule normalization ─────────────────────────────────────────
 
 def _normalise_steps_per_epoch_schedule(
@@ -646,11 +657,7 @@ class ReflACTTrainer:
         cfg = self.cfg
         adapter = self.adapter
         out_root = cfg["out_root"]
-        rollback = None
-        if ("SKILLCOME_RESUME_FROM" in os.environ or "SKILLCOME_RESUME_STEP" in os.environ
-                or os.environ.get("SKILLCOME_RESUME_SILICONFLOW", "0") != "0"):
-            from skillopt.engine.resume import Rollback
-            rollback = Rollback(out_root)
+        rollback = rollback_from_env(out_root)
         os.makedirs(out_root, exist_ok=True)
 
         # A restarted process cannot recover the token counters of its predecessor.

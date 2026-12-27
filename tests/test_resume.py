@@ -57,7 +57,8 @@ class OfflineQA(SearchQAAdapter):
                              soft=float(correct), agent_ok=True, response="x", predicted_answer="x"))
             receipt = dict(timestamp=datetime.now(timezone.utc).isoformat(), stage="rollout",
                            call_id=call_id, usage=dict(prompt_tokens=2, completion_tokens=1))
-            with (self.run / "traces/target.jsonl").open("a") as f:
+            # Concurrent mock writers must not overwrite each other's receipts on Windows.
+            with self.lock, (self.run / "traces/target.jsonl").open("a") as f:
                 f.write(json.dumps(receipt) + "\n")
         (path / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         return rows
@@ -95,7 +96,8 @@ class ResumeTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         for k in ("SKILLCOME_PARALLEL_ROLLOUT", "SKILLCOME_RESUME_FROM", "SKILLCOME_RESUME_STEP",
-                  "SKILLCOME_RESUME_SILICONFLOW", "SKILLCOME_RESUME_SOURCE_CHANNEL", "LLM_TRACE_DIR"):
+                  "SKILLCOME_RESUME_SILICONFLOW", "SKILLCOME_RESUME_CHANNEL",
+                  "SKILLCOME_RESUME_SOURCE_CHANNEL", "LLM_TRACE_DIR"):
             os.environ.pop(k, None)
 
     def train(self, name, src=None, first=None, **options):
@@ -230,9 +232,16 @@ class ResumeTests(unittest.TestCase):
                             OPTIMIZER_ENDPOINT="https://api.siliconflow.cn/v1",
                             TARGET_AUTH_MODE="openai_compatible", OPTIMIZER_AUTH_MODE="openai_compatible",
                             TARGET_API_KEY="fake-token", OPTIMIZER_API_KEY="fake-token"):
-            self.check_replay(parallel=True, migrate=True)
+            self.check_replay(parallel=True, migrate="siliconflow")
 
-    def check_replay(self, parallel, migrate=False):
+    def test_scnet_replay(self):
+        endpoint = "https://api.scnet.cn/api/llm/v1"
+        with patch.multiple(azure_openai, TARGET_ENDPOINT=endpoint, OPTIMIZER_ENDPOINT=endpoint + "/",
+                            TARGET_AUTH_MODE="openai_compatible", OPTIMIZER_AUTH_MODE="openai_compatible",
+                            TARGET_API_KEY="fake-token", OPTIMIZER_API_KEY="fake-token"):
+            self.check_replay(parallel=True, migrate="scnet")
+
+    def check_replay(self, parallel, migrate=None):
         for arm, opts in (("full", {}), ("half", dict(sampling_mode="fixed_random",
                           fixed_keep_ratio=0.5, selection_early_stop=True)),
                           ("quarter", dict(sampling_mode="fixed_random", fixed_keep_ratio=0.25,
@@ -241,8 +250,9 @@ class ResumeTests(unittest.TestCase):
                 if parallel:
                     opts.update(rollouts_per_item=8, rollout_budget_per_step=32, min_valid_rollouts=6)
                 if migrate:
+                    workers = 24 if migrate == "scnet" else 2
                     opts.update(target_model="z-ai/glm-5.3-flash", optimizer_model="z-ai/glm-5.3-flash",
-                                workers=2, analyst_workers=2)
+                                workers=workers, analyst_workers=workers)
                 old, control, expected, before = self.train(arm, **opts)
                 # Simulate failure after uncommitted work has already modified both banks.
                 # Separate the retained receipts from the suffix independently of test speed.
@@ -260,22 +270,29 @@ class ResumeTests(unittest.TestCase):
                 flag = "1" if parallel else "0"
                 with patch.dict(os.environ, SKILLCOME_PARALLEL_ROLLOUT=flag):
                     if migrate:
-                        os.environ.update(SKILLCOME_RESUME_SILICONFLOW="1", SKILLCOME_RESUME_SOURCE_CHANNEL="apicz")
-                        opts.update(target_model="zai-org/GLM-5.3-Flash", optimizer_model="zai-org/GLM-5.3-Flash",
-                                    workers=24, analyst_workers=24)
+                        os.environ["SKILLCOME_RESUME_CHANNEL"] = migrate
+                        os.environ["SKILLCOME_RESUME_SOURCE_CHANNEL"] = "apicz"
+                        if migrate == "scnet":
+                            model, endpoint = "GLM-5.3-Flash-Event", "https://api.scnet.cn/api/llm/v1"
+                        else:
+                            model, endpoint = "zai-org/GLM-5.3-Flash", "https://api.siliconflow.cn/v1"
+                        opts.update(target_model=model, optimizer_model=model, workers=24, analyst_workers=24)
                     mid, resumed, got, after = self.train(arm + "-resume", arm, 4, **opts)
                 info = read(mid / "resume.json")
                 self.assertEqual(info, got["resume"])
                 if migrate:
-                    audit = info["siliconflow_migration"]
+                    audit = info[f"{migrate}_migration"]
+                    self.assertEqual([k for k in info if k.endswith("_migration")], [f"{migrate}_migration"])
                     self.assertEqual(audit["declared_source_channel"], "apicz")
-                    self.assertEqual(audit["destination_endpoint"], "https://api.siliconflow.cn/v1")
-                    self.assertEqual(audit["source"]["workers"], 2)
+                    self.assertEqual(audit["destination_endpoint"], endpoint)
+                    self.assertEqual(audit["source"]["workers"], workers)
                     self.assertEqual(audit["destination"]["analyst_workers"], 24)
-                    self.assertEqual(audit["destination"]["target_model"], "zai-org/GLM-5.3-Flash")
+                    self.assertEqual(audit["destination"]["target_model"], model)
+                    self.assertEqual(audit["destination"]["optimizer_model"], model)
                     self.assertNotIn("fake-token", json.dumps(info))
                 else:
                     self.assertNotIn("siliconflow_migration", info)
+                    self.assertNotIn("scnet_migration", info)
                 self.assertFalse(hasattr(resumed, "_rollout_executor"))
                 self.assertEqual(after, {s: ctx for s, ctx in before.items() if s >= 4})
                 self.assertTrue(any(after.values()))
@@ -288,6 +305,7 @@ class ResumeTests(unittest.TestCase):
                 self.assertEqual(len(trace.read_text().splitlines()), control.calls)
                 self.assertEqual(len((mid / "traces/target.jsonl").read_text().splitlines()), resumed.calls)
                 again, next_qa, next_result, second = self.train(arm + "-again", mid.name, 5, **opts)
+                self.assertFalse(any(k.endswith("_migration") for k in next_result["resume"]))
                 self.assertEqual(second, {s: ctx for s, ctx in before.items() if s >= 5})
                 self.assertEqual(next_qa.inputs, {s: v for s, v in control.inputs.items() if s >= 5})
                 self.assertEqual(next_result["token_summary"], expected["token_summary"])
@@ -302,16 +320,64 @@ class ResumeTests(unittest.TestCase):
                     self.assertEqual([z.get("edit_budget") for z in read(p / "history.json")],
                                      [z.get("edit_budget") for z in saved])
 
-    def test_siliconflow_cli_never_starts_fresh(self):
+    def test_migration_cli_never_starts_fresh(self):
         from scripts import train
 
         dst = self.root / "missing-source"
         argv = ["train.py", "--benchmark", "triviaqa", "--config", str(ROOT / "configs/group_method/triviaqa.yaml"),
                 "--target-model", "zai-org/GLM-5.3-Flash", "--split-dir", str(self.split), "--out-root", str(dst)]
+        for channel in ("siliconflow", "scnet"):
+            with (self.subTest(channel=channel), patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL=channel),
+                  patch.object(sys, "argv", argv), self.assertRaisesRegex(ValueError, "both")):
+                train.main()
+            self.assertFalse(dst.exists())
         with (patch.dict(os.environ, SKILLCOME_RESUME_SILICONFLOW="1"), patch.object(sys, "argv", argv),
-              self.assertRaisesRegex(ValueError, "both")):
+              self.assertRaisesRegex(ValueError, "SKILLCOME_RESUME_CHANNEL=siliconflow")):
             train.main()
         self.assertFalse(dst.exists())
+
+    def test_scnet_is_explicit_and_strict(self):
+        from skillopt.engine.resume import Rollback
+
+        source, target = "z-ai/glm-5.3-flash", "GLM-5.3-Flash-Event"
+        endpoint = "https://api.scnet.cn/api/llm/v1"
+        old, *_ = self.train("old", target_model=source, optimizer_model=source, workers=24, analyst_workers=24)
+        os.environ["SKILLCOME_RESUME_CHANNEL"] = "scnet"
+        with self.assertRaisesRegex(ValueError, "both"):
+            self.train("no-source")
+        dst = self.root / "new"
+        os.environ.update(SKILLCOME_RESUME_FROM=str(old), SKILLCOME_RESUME_STEP="4",
+                          LLM_TRACE_DIR=str(dst / "traces"))
+        cfg = dict(read(old / "config.json"), target_model=target, optimizer_model=target, out_root=str(dst))
+
+        def reject(reason, **changes):
+            with self.assertRaisesRegex(ValueError, reason):
+                Rollback(dst).prepare({**cfg, **changes}, None, None, None, None, None)
+            self.assertFalse(dst.exists())
+
+        with patch.dict(os.environ):
+            del os.environ["SKILLCOME_RESUME_CHANNEL"]
+            reject("configuration mismatch")
+        for channel in ("", "1", "unknown", "scnet,siliconflow"):
+            with self.subTest(channel=channel), patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL=channel):
+                reject("must be siliconflow or scnet")
+        with patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL="siliconflow"):
+            reject("target_model")
+        with patch.multiple(azure_openai, TARGET_ENDPOINT=endpoint, OPTIMIZER_ENDPOINT=endpoint,
+                            TARGET_AUTH_MODE="openai_compatible", OPTIMIZER_AUTH_MODE="openai_compatible"):
+            reject("target_model", target_model="GLM-5.3-Flash")
+            reject("optimizer_model", optimizer_model="zai-org/GLM-5.3-Flash")
+            with patch("skillopt.engine.resume._read", return_value=dict(cfg, target_model="unrelated")):
+                reject("target_model")
+            with patch.object(azure_openai, "TARGET_ENDPOINT", endpoint + "/wrong"):
+                reject("endpoint for target")
+            with patch.object(azure_openai, "OPTIMIZER_ENDPOINT", "https://api.siliconflow.cn/v1"):
+                reject("endpoint for optimizer")
+            reject("workers", workers=12)
+            reject("analyst_workers", analyst_workers=12)
+            reject("seed", seed=999)
+            reject("sql_timeout", sql_timeout=1)
+            reject("selection_early_stop_batch", selection_early_stop_batch=123)
 
     def test_siliconflow_is_explicit_and_strict(self):
         from skillopt.engine.resume import Rollback
@@ -320,7 +386,7 @@ class ResumeTests(unittest.TestCase):
         endpoint = "https://api.siliconflow.cn/v1"
         old, *_ = self.train("old", target_model=old_model, optimizer_model=old_model,
                              workers=2, analyst_workers=2)
-        os.environ["SKILLCOME_RESUME_SILICONFLOW"] = "1"
+        os.environ["SKILLCOME_RESUME_CHANNEL"] = "siliconflow"
         with self.assertRaisesRegex(ValueError, "both"):
             self.train("no-source")
         dst = self.root / "new"
@@ -334,11 +400,10 @@ class ResumeTests(unittest.TestCase):
                 Rollback(dst).prepare({**cfg, **changes}, None, None, None, None, None)
             self.assertFalse(dst.exists())
 
-        with patch.dict(os.environ, SKILLCOME_RESUME_SILICONFLOW="0"):
+        with patch.dict(os.environ):
+            del os.environ["SKILLCOME_RESUME_CHANNEL"]
             reject("configuration mismatch")
             reject("workers", target_model=old_model, optimizer_model=old_model)
-        with patch.dict(os.environ, SKILLCOME_RESUME_SILICONFLOW="true"):
-            reject("must be 0 or 1")
         with patch.multiple(azure_openai, TARGET_ENDPOINT=endpoint, OPTIMIZER_ENDPOINT=endpoint,
                             TARGET_AUTH_MODE="openai_compatible", OPTIMIZER_AUTH_MODE="openai_compatible"):
             reject("target_model", target_model=old_model)

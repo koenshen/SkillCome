@@ -90,9 +90,9 @@ run_skillcome() (
   fi
   : "${OPENAI_COMPATIBLE_API_KEY:?请先输入聊天网关密钥}"
   : "${OPENAI_COMPATIBLE_MODEL:?请先执行第 2 节的配置命令}"
-  ROOT=/mnt/sdd3/xuancheng/code/github
+  ROOT="${SKILLCOME_CODE_ROOT:-/mnt/sdd3/xuancheng/code/github}"
   REPO="$ROOT/SkillCome"
-  SPLIT="$ROOT/SkillOpt/data/${BENCH}_split"
+  SPLIT="${SKILLCOME_SPLIT_DIR:-$ROOT/SkillOpt/data/${BENCH}_split}"
   PY="$REPO/.venv/bin/python"
   cd "$REPO" || exit 1
   [[ -x "$PY" ]] || { echo "找不到 $PY"; exit 1; }
@@ -100,7 +100,7 @@ run_skillcome() (
     [[ -r "$SPLIT/$part/items.json" ]] || { echo "缺少 $SPLIT/$part/items.json"; exit 1; }
   done
   if [[ $BENCH == bird ]]; then
-    OPTS+=("db_root=$ROOT/bird-text-to-sql-260820/data_dev/dev_databases" sql_timeout=300)
+    OPTS+=("db_root=${SKILLCOME_BIRD_DB_ROOT:-$ROOT/bird-text-to-sql-260820/data_dev/dev_databases}" sql_timeout=300)
   fi
 
   # 与 examples/train_fixed.sh 使用相同的 OpenAI 兼容协议映射。
@@ -117,7 +117,7 @@ run_skillcome() (
 
   MODEL_TAG="${OPENAI_COMPATIBLE_MODEL//\//-}"
   STAMP=$(TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)
-  RUNS="/mnt/sdd3/xuancheng/${BENCH}-original-runs"
+  RUNS="${SKILLCOME_RUNS_ROOT:-/mnt/sdd3/xuancheng/${BENCH}-original-runs}"
   NAME="skillcome_${BENCH}_${MODEL_TAG}_w${SKILLOPT_WORKERS}_seed$SEED"
   if [[ $BENCH == bird ]]; then NAME="${NAME}_sql300"; fi
   NAME="${NAME}_${STAMP}_$ARM"
@@ -135,7 +135,7 @@ run_skillcome() (
     "workers=$SKILLOPT_WORKERS" "analyst_workers=$SKILLOPT_WORKERS"
     "max_completion_tokens=$TARGET_OPENAI_COMPATIBLE_MAX_TOKENS"
     "rewrite_max_completion_tokens=$OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS"
-    selection_early_stop_batch=4 train_early_stop=false eval_test=true test_env_num=0 "${OPTS[@]}")
+    "selection_early_stop_batch=${SKILLCOME_DEV_BATCH:-4}" train_early_stop=false eval_test=true test_env_num=0 "${OPTS[@]}")
   tmux -L "$SESSION" new-session -d -s "$SESSION" -c "$REPO" bash -c '
     out=$1
     shift
@@ -202,13 +202,21 @@ run_skillcome searchqa esv 42 4
 - 旧实验须保留原始 Trace 和原始时间戳。历史阶段没有逐步累计计数时，通过截至有效步骤（含轮末更新）的 Trace 回算，并与步内计数交叉核对。迟到回执可能带来边界误差。显式续跑后另存 `resume_usage/` 累计计数，供下一次恢复。若要回退到更早一段，请指定该段的源目录。
 - `phase_token_usage.json` 的 `train_dev` 和 `summary.json` 的 `token_summary` 已包含有效历史消耗，不要再次累加旧目录。前后测只计新进程，`segment_token_summary` 和耗时仅含本次运行。重做步骤在旧进程产生的费用不计入有效实验成本。
 
-### 5.1 GLM-5.3-Flash 从原渠道迁移至 SiliconFlow
+### 5.1 GLM-5.3-Flash 跨渠道续跑
 
-仅在本次恢复时设置 `SKILLCOME_RESUME_SILICONFLOW=1`。默认关闭，普通恢复仍严格核对模型和并发。启用时必须同时指定旧目录和重做步号，避免误从头训练。
+用一个环境变量 `SKILLCOME_RESUME_CHANNEL` 选择本次迁移的目标渠道。必须同时指定 `SKILLCOME_RESUME_FROM` 和 `SKILLCOME_RESUME_STEP`。两个角色原先都须使用 `z-ai/glm-5.3-flash`，迁移时同时切换模型和端点。
 
-- 答题和优化器必须同时从 `z-ai/glm-5.3-flash` 切换为 `zai-org/GLM-5.3-Flash`，两个角色实际使用的 OpenAI 兼容端点都须为 `https://api.siliconflow.cn/v1`。允许修改正整数 `workers` 和 `analyst_workers`。其余配置沿用第 5 节校验。
-- `resume.json` 的 `siliconflow_migration` 记录迁移前后的模型、并发和新端点。旧配置未必保存端点，可用 `SKILLCOME_RESUME_SOURCE_CHANNEL=apicz` 声明原渠道，省略时记为 `null`。此声明只用于追溯，不参与请求路由。迁移记录不含密钥。
-- 切换渠道或并发可能改变输出、延迟及超时情况。旧结果和 Trace 保留在原目录，新 Trace 写入新目录。之后从新目录按相同模型和并发继续恢复时，关闭迁移开关。
+| SKILLCOME_RESUME_CHANNEL | 新模型 ID | 两个角色的实际端点 | 并发校验 |
+|---|---|---|---|
+| 不设置 | 保持当前模型 | 沿用原渠道配置 | 保持原并发 |
+| `siliconflow` | `zai-org/GLM-5.3-Flash` | `https://api.siliconflow.cn/v1` | 可调整为正整数 |
+| `scnet` | `GLM-5.3-Flash-Event` | `https://api.scnet.cn/api/llm/v1` | 保持原并发 |
+
+普通续跑和从迁移后的目录再次续跑时，执行 `unset SKILLCOME_RESUME_CHANNEL`。空字符串、多个渠道或未知值都会报错。旧命令中的 `SKILLCOME_RESUME_SILICONFLOW=1` 已停用，请先取消旧变量并改用 `SKILLCOME_RESUME_CHANNEL=siliconflow`。可选的 `SKILLCOME_RESUME_SOURCE_CHANNEL=apicz` 仅声明旧渠道，用于追溯。
+
+#### SiliconFlow
+
+迁移信息写入 `resume.json` 的 `siliconflow_migration`。
 
 先按第 2、3 节设置输出上限并定义 `run_skillcome`。以下示例保留 TriviaQA Original、Seed 44 的前 128 步，从第 129 步继续至第 160 步，随后自动测 Test。
 
@@ -216,7 +224,7 @@ run_skillcome searchqa esv 42 4
 (
   export SKILLCOME_RESUME_FROM="/absolute/path/to/previous_run"
   export SKILLCOME_RESUME_STEP=129
-  export SKILLCOME_RESUME_SILICONFLOW=1
+  export SKILLCOME_RESUME_CHANNEL=siliconflow
   export SKILLCOME_RESUME_SOURCE_CHANNEL=apicz
   export OPENAI_COMPATIBLE_BASE_URL="https://api.siliconflow.cn/v1"
   export OPENAI_COMPATIBLE_MODEL="zai-org/GLM-5.3-Flash"
@@ -229,6 +237,41 @@ run_skillcome searchqa esv 42 4
   run_skillcome triviaqa full 44
 )
 ```
+
+#### 超算互联网（SCNet）
+
+仅适用于能够调用 `GLM-5.3-Flash-Event` 且允许批量 API 调用的量包。原始目录须保留 Trace 与时间戳。迁移时保留原来的 `workers`、`analyst_workers`、数据路径、采样和编辑预算等设置。渠道变化可能影响模型输出、延迟和超时率。
+
+先按第 3 节重新定义 `run_skillcome`。以下示例使用 BIRD Original、seed 44，保留前 3 步，从第 4 步重新采样。替换旧结果目录后再运行。示例使用 `/data` 下的目录布局，其他机器请按旧 `config.json` 和本机仓库位置调整。
+
+```bash
+(
+  export SKILLCOME_RESUME_FROM="/absolute/path/to/previous_run"
+  export SKILLCOME_RESUME_STEP=4
+  export SKILLCOME_RESUME_CHANNEL=scnet
+  export SKILLCOME_RESUME_SOURCE_CHANNEL=apicz
+  export OPENAI_COMPATIBLE_BASE_URL="https://api.scnet.cn/api/llm/v1"
+  export OPENAI_COMPATIBLE_MODEL="GLM-5.3-Flash-Event"
+  read -rsp 'SCNet API key: ' OPENAI_COMPATIBLE_API_KEY || exit 1
+  echo
+  export OPENAI_COMPATIBLE_API_KEY
+  export OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS=131072
+  export TARGET_OPENAI_COMPATIBLE_MAX_TOKENS=131072
+  export SKILLCOME_CODE_ROOT=/data/github
+  export SKILLCOME_SPLIT_DIR=/data/datasets/bird_split
+  export SKILLCOME_BIRD_DB_ROOT=/data/datasets/bird/dev_databases
+  export SKILLCOME_RUNS_ROOT=/data/experiments/bird
+  export SKILLCOME_DEV_BATCH=4
+  export SKILLOPT_WORKERS=24
+  export SKILLCOME_PARALLEL_ROLLOUT=1
+  TRACE=1
+  run_skillcome bird full 44
+)
+```
+
+`SKILLCOME_DEV_BATCH` 对应旧配置的 `selection_early_stop_batch`，与并发数和训练批量分别校验。若旧 BIRD RTS 实验使用 24，需设为 24，选择对应的 `rts025` 或 `rts050`，并分别填写该组的源目录和首次受影响步号。第 3 节函数的路径和 Dev 批量在未指定时沿用原默认值。
+
+启动后核对新目录 `resume.json` 中的 `first_redone_step`、`retained_steps` 与 `scnet_migration`。两种迁移都记录新旧模型、并发和目标端点，不记录密钥。新 Trace 分段写入新目录，旧结果保持原样。
 
 ## 6. 可选：首轮完成后并行采样
 

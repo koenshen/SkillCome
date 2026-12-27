@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 from scripts.fixed_splits import check_final_test_ids, register_fixed_splits  # noqa: E402
 from skillopt.config import flatten_config, load_config  # noqa: E402
-from skillopt.engine import ReflACTTrainer  # noqa: E402
+from skillopt.engine.trainer import ReflACTTrainer, rollback_from_env  # noqa: E402
 
 
 ADAPTERS = {
@@ -93,11 +93,8 @@ def main() -> int:
             except ValueError:
                 pass
         cfg[key] = value
-    if ("SKILLCOME_RESUME_FROM" in os.environ or "SKILLCOME_RESUME_STEP" in os.environ
-            or os.environ.get("SKILLCOME_RESUME_SILICONFLOW", "0") != "0"):
-        # Validate before register_fixed_splits writes anything into out_root.
-        from skillopt.engine.resume import Rollback
-        Rollback(cfg["out_root"])
+    # Validate before register_fixed_splits writes anything into out_root.
+    rollback_from_env(cfg["out_root"])
     test_ids = None
     if args.benchmark in QA_BENCHMARKS or args.benchmark == "bird":
         cfg["benchmark"] = args.benchmark
