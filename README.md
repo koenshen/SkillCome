@@ -204,15 +204,16 @@ run_skillcome searchqa esv 42 4
 
 ### 5.1 GLM-5.3-Flash 跨渠道续跑
 
-用一个环境变量 `SKILLCOME_RESUME_CHANNEL` 选择本次迁移的目标渠道。必须同时指定 `SKILLCOME_RESUME_FROM` 和 `SKILLCOME_RESUME_STEP`。两个角色原先都须使用 `z-ai/glm-5.3-flash`，迁移时同时切换模型和端点。
+用一个环境变量 `SKILLCOME_RESUME_CHANNEL` 选择本次迁移的目标渠道。必须同时指定 `SKILLCOME_RESUME_FROM` 和 `SKILLCOME_RESUME_STEP`。答题和优化器须使用相同的原模型 ID，迁移时同时切换到目标模型和端点。
 
-| SKILLCOME_RESUME_CHANNEL | 新模型 ID | 两个角色的实际端点 | 并发校验 |
-|---|---|---|---|
-| 不设置 | 保持当前模型 | 沿用原渠道配置 | 保持原并发 |
-| `siliconflow` | `zai-org/GLM-5.3-Flash` | `https://api.siliconflow.cn/v1` | 可调整为正整数 |
-| `scnet` | `GLM-5.3-Flash-Event` | `https://api.scnet.cn/api/llm/v1` | 保持原并发 |
+| SKILLCOME_RESUME_CHANNEL | 原模型 ID | 新模型 ID | 两个角色的实际端点 | 并发校验 |
+|---|---|---|---|---|
+| 不设置 | 任意 | 保持当前模型 | 沿用原渠道配置 | 保持原并发 |
+| `siliconflow` | `z-ai/glm-5.3-flash` | `zai-org/GLM-5.3-Flash` | `https://api.siliconflow.cn/v1` | 可调整为正整数 |
+| `scnet` | `z-ai/glm-5.3-flash` | `GLM-5.3-Flash-Event` | `https://api.scnet.cn/api/llm/v1` | 保持原并发 |
+| `apicz` | `GLM-5.3-Flash-Event` | `z-ai/glm-5.3-flash` | `https://apicz.boyuerichdata.com/v1` | 保持原并发 |
 
-普通续跑和从迁移后的目录再次续跑时，执行 `unset SKILLCOME_RESUME_CHANNEL`。空字符串、多个渠道或未知值都会报错。旧命令中的 `SKILLCOME_RESUME_SILICONFLOW=1` 已停用，请先取消旧变量并改用 `SKILLCOME_RESUME_CHANNEL=siliconflow`。可选的 `SKILLCOME_RESUME_SOURCE_CHANNEL=apicz` 仅声明旧渠道，用于追溯。
+沿用当前渠道续跑时，执行 `unset SKILLCOME_RESUME_CHANNEL`。空字符串、多个渠道或未知值都会报错。旧命令中的 `SKILLCOME_RESUME_SILICONFLOW=1` 已停用，请先取消旧变量并改用 `SKILLCOME_RESUME_CHANNEL=siliconflow`。可选的 `SKILLCOME_RESUME_SOURCE_CHANNEL` 用于追溯。切回 APICZ 时如需声明来源，请设为 `scnet`，其余两条迁移路径设为 `apicz`。
 
 #### SiliconFlow
 
@@ -271,7 +272,36 @@ run_skillcome searchqa esv 42 4
 
 `SKILLCOME_DEV_BATCH` 对应旧配置的 `selection_early_stop_batch`，与并发数和训练批量分别校验。若旧 BIRD RTS 实验使用 24，需设为 24，选择对应的 `rts025` 或 `rts050`，并分别填写该组的源目录和首次受影响步号。第 3 节函数的路径和 Dev 批量在未指定时沿用原默认值。
 
-启动后核对新目录 `resume.json` 中的 `first_redone_step`、`retained_steps` 与 `scnet_migration`。两种迁移都记录新旧模型、并发和目标端点，不记录密钥。新 Trace 分段写入新目录，旧结果保持原样。
+#### 从超算互联网切回 APICZ
+
+确认 SCNet 进程已停止，保留各段结果和 Trace。恢复源应指向最近一段 SCNet 结果目录，保留其中的 `resume_usage/`。例如 BIRD Original、seed 44 在 SCNet 上完成第 17 步，第 18 步首次受到额度影响，可在定义第 3 节的 `run_skillcome` 后按下例恢复。请按原配置替换路径、策略、Dev 批量和步号。
+
+```bash
+(
+  export SKILLCOME_RESUME_FROM="/absolute/path/to/scnet_run"
+  export SKILLCOME_RESUME_STEP=18
+  export SKILLCOME_RESUME_CHANNEL=apicz
+  export SKILLCOME_RESUME_SOURCE_CHANNEL=scnet
+  export OPENAI_COMPATIBLE_BASE_URL="https://apicz.boyuerichdata.com/v1"
+  export OPENAI_COMPATIBLE_MODEL="z-ai/glm-5.3-flash"
+  read -rsp 'APICZ API key: ' OPENAI_COMPATIBLE_API_KEY || exit 1
+  echo
+  export OPENAI_COMPATIBLE_API_KEY
+  export OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS=131072
+  export TARGET_OPENAI_COMPATIBLE_MAX_TOKENS=131072
+  export SKILLCOME_CODE_ROOT=/data/github
+  export SKILLCOME_SPLIT_DIR=/data/datasets/bird_split
+  export SKILLCOME_BIRD_DB_ROOT=/data/datasets/bird/dev_databases
+  export SKILLCOME_RUNS_ROOT=/data/experiments/bird
+  export SKILLCOME_DEV_BATCH=4
+  export SKILLOPT_WORKERS=24
+  export SKILLCOME_PARALLEL_ROLLOUT=1
+  TRACE=1
+  run_skillcome bird full 44
+)
+```
+
+启动后核对新目录 `resume.json` 中的 `first_redone_step`、`retained_steps` 和对应的 `apicz_migration`、`scnet_migration` 或 `siliconflow_migration`。迁移记录包含新旧模型、并发和目标端点，不记录密钥。新 Trace 分段写入新目录，旧结果保持原样。
 
 ## 6. 可选：首轮完成后并行采样
 

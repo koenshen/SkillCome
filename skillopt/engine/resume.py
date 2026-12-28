@@ -125,6 +125,7 @@ _MIGRATION_FIELDS = ("target_model", "optimizer_model", "workers", "analyst_work
 _GLM_DESTINATIONS = {
     "siliconflow": ("zai-org/GLM-5.3-Flash", "https://api.siliconflow.cn/v1"),
     "scnet": ("GLM-5.3-Flash-Event", "https://api.scnet.cn/api/llm/v1"),
+    "apicz": ("z-ai/glm-5.3-flash", "https://apicz.boyuerichdata.com/v1"),
 }
 
 
@@ -132,7 +133,8 @@ def _glm_migration(old, cfg, channel):
     """Allow only the selected GLM route. Never serialize credentials or arbitrary URLs."""
     from skillopt.model import azure_openai
 
-    source = "z-ai/glm-5.3-flash"
+    source_channel = "scnet" if channel == "apicz" else "apicz"
+    source = _GLM_DESTINATIONS[source_channel][0]
     target, endpoint = _GLM_DESTINATIONS[channel]
     for role in ("target", "optimizer"):
         field = f"{role}_model"
@@ -151,7 +153,7 @@ def _glm_migration(old, cfg, channel):
     # A legacy run may have set the source URL only in its environment.
     # Keep the operator's declaration separate from verified runtime settings.
     declared = os.environ.get("SKILLCOME_RESUME_SOURCE_CHANNEL")
-    _check(declared in (None, "apicz"), "unknown source channel")
+    _check(declared in (None, source_channel), f"expected source channel {source_channel}")
     return {
         "source": {k: old[k] for k in _MIGRATION_FIELDS},
         "declared_source_channel": declared,
@@ -168,7 +170,7 @@ class Rollback:
                "set both SKILLCOME_RESUME_FROM and SKILLCOME_RESUME_STEP (first step to redo)")
         self.channel = os.environ.get("SKILLCOME_RESUME_CHANNEL")
         _check(self.channel is None or self.channel in _GLM_DESTINATIONS,
-               "SKILLCOME_RESUME_CHANNEL must be siliconflow or scnet")
+               "SKILLCOME_RESUME_CHANNEL must be siliconflow, scnet or apicz")
         self.keep = int(step) - 1
         self.src = Path(src).expanduser().resolve(strict=True)
         self.dst = Path(output).resolve()

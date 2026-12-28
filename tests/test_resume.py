@@ -304,6 +304,25 @@ class ResumeTests(unittest.TestCase):
                 self.assertEqual(initial, {f: f.stat().st_mtime_ns for f in old.rglob("*")})
                 self.assertEqual(len(trace.read_text().splitlines()), control.calls)
                 self.assertEqual(len((mid / "traces/target.jsonl").read_text().splitlines()), resumed.calls)
+                if migrate == "scnet":
+                    # Switch back from an actual migrated run, including its usage checkpoint.
+                    apicz = "https://apicz.boyuerichdata.com/v1"
+                    with (patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL="apicz",
+                                     SKILLCOME_RESUME_SOURCE_CHANNEL="scnet", SKILLCOME_PARALLEL_ROLLOUT="1"),
+                          patch.multiple(azure_openai, TARGET_ENDPOINT=apicz, OPTIMIZER_ENDPOINT=apicz + "/")):
+                        back_opts = dict(opts, target_model="z-ai/glm-5.3-flash", optimizer_model="z-ai/glm-5.3-flash")
+                        back, qa, result, _ = self.train(arm + "-apicz", mid.name, 5, **back_opts)
+                    restored = read(back / "resume.json")
+                    audit = restored["apicz_migration"]
+                    self.assertEqual(restored["accounting"], "checkpoint")
+                    self.assertEqual(restored["retained_steps"], 4)
+                    self.assertEqual(audit["declared_source_channel"], "scnet")
+                    self.assertEqual(audit["source"], info["scnet_migration"]["destination"])
+                    self.assertEqual(audit["destination"], info["scnet_migration"]["source"])
+                    self.assertEqual(audit["destination_endpoint"], apicz)
+                    self.assertNotIn("fake-token", json.dumps(restored))
+                    self.assertEqual(qa.inputs, {s: v for s, v in control.inputs.items() if s >= 5})
+                    self.assertEqual(result["token_summary"], expected["token_summary"])
                 again, next_qa, next_result, second = self.train(arm + "-again", mid.name, 5, **opts)
                 self.assertFalse(any(k.endswith("_migration") for k in next_result["resume"]))
                 self.assertEqual(second, {s: ctx for s, ctx in before.items() if s >= 5})
@@ -326,7 +345,7 @@ class ResumeTests(unittest.TestCase):
         dst = self.root / "missing-source"
         argv = ["train.py", "--benchmark", "triviaqa", "--config", str(ROOT / "configs/group_method/triviaqa.yaml"),
                 "--target-model", "zai-org/GLM-5.3-Flash", "--split-dir", str(self.split), "--out-root", str(dst)]
-        for channel in ("siliconflow", "scnet"):
+        for channel in ("siliconflow", "scnet", "apicz"):
             with (self.subTest(channel=channel), patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL=channel),
                   patch.object(sys, "argv", argv), self.assertRaisesRegex(ValueError, "both")):
                 train.main()
@@ -337,12 +356,18 @@ class ResumeTests(unittest.TestCase):
         self.assertFalse(dst.exists())
 
     def test_scnet_is_explicit_and_strict(self):
+        self.check_fixed_migration("scnet", "z-ai/glm-5.3-flash", "GLM-5.3-Flash-Event",
+                                   "https://api.scnet.cn/api/llm/v1")
+
+    def test_apicz_is_explicit_and_strict(self):
+        self.check_fixed_migration("apicz", "GLM-5.3-Flash-Event", "z-ai/glm-5.3-flash",
+                                   "https://apicz.boyuerichdata.com/v1")
+
+    def check_fixed_migration(self, destination, source, target, endpoint):
         from skillopt.engine.resume import Rollback
 
-        source, target = "z-ai/glm-5.3-flash", "GLM-5.3-Flash-Event"
-        endpoint = "https://api.scnet.cn/api/llm/v1"
         old, *_ = self.train("old", target_model=source, optimizer_model=source, workers=24, analyst_workers=24)
-        os.environ["SKILLCOME_RESUME_CHANNEL"] = "scnet"
+        os.environ["SKILLCOME_RESUME_CHANNEL"] = destination
         with self.assertRaisesRegex(ValueError, "both"):
             self.train("no-source")
         dst = self.root / "new"
@@ -360,11 +385,13 @@ class ResumeTests(unittest.TestCase):
             reject("configuration mismatch")
         for channel in ("", "1", "unknown", "scnet,siliconflow"):
             with self.subTest(channel=channel), patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL=channel):
-                reject("must be siliconflow or scnet")
+                reject("must be siliconflow, scnet or apicz")
         with patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL="siliconflow"):
             reject("target_model")
         with patch.multiple(azure_openai, TARGET_ENDPOINT=endpoint, OPTIMIZER_ENDPOINT=endpoint,
                             TARGET_AUTH_MODE="openai_compatible", OPTIMIZER_AUTH_MODE="openai_compatible"):
+            with patch.dict(os.environ, SKILLCOME_RESUME_SOURCE_CHANNEL=destination):
+                reject("source channel")
             reject("target_model", target_model="GLM-5.3-Flash")
             reject("optimizer_model", optimizer_model="zai-org/GLM-5.3-Flash")
             with patch("skillopt.engine.resume._read", return_value=dict(cfg, target_model="unrelated")):
