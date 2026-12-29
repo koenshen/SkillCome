@@ -202,6 +202,30 @@ run_skillcome searchqa esv 42 4
 - 旧实验须保留原始 Trace 和原始时间戳。历史阶段没有逐步累计计数时，通过截至有效步骤（含轮末更新）的 Trace 回算，并与步内计数交叉核对。迟到回执可能带来边界误差。显式续跑后另存 `resume_usage/` 累计计数，供下一次恢复。若要回退到更早一段，请指定该段的源目录。
 - `phase_token_usage.json` 的 `train_dev` 和 `summary.json` 的 `token_summary` 已包含有效历史消耗，不要再次累加旧目录。前后测只计新进程，`segment_token_summary` 和耗时仅含本次运行。重做步骤在旧进程产生的费用不计入有效实验成本。
 
+#### TriviaQA 跨服务器续跑
+
+同一套固定划分更换存放路径时，设置 `SKILLCOME_SPLIT_DIR` 指向新机器的 `triviaqa_split`，无需额外开关。请保留旧结果目录中的 `config.json`、`split_manifest.json`、训练记录和原始 Trace 及其时间戳。新旧数据目录都须名为 `triviaqa_split`，无需挂载旧机器的数据路径。
+
+恢复时会核对两份清单与各自配置中的路径，并按[仓库清单](data/fixed_manifests/triviaqa.json)检查新目录下 train、val、test 的题数和 SHA-256。每个划分中按文件名排序后首个 JSON 必须是 `items.json`。此例外仅用于 TriviaQA 的显式跨目录恢复，其他参数和渠道的校验规则保持不变。
+
+例如，沿用 APICZ 的 TriviaQA Original、seed 43 和原并发 2，保留前 119 步并从第 120 步重做。先按第 2 节设置密钥及输出上限，在同一终端定义第 3 节的函数，替换示例中的旧结果目录。
+
+```bash
+(
+  export SKILLCOME_CODE_ROOT=/data/xuancheng/github
+  export SKILLCOME_SPLIT_DIR=/data/xuancheng/datasets/triviaqa_split
+  export SKILLCOME_RUNS_ROOT=/data/xuancheng/outputs-acl-2027/triviaqa/skillcome/glm-5.3-flash
+  export SKILLCOME_RESUME_FROM="/absolute/path/to/previous_run"
+  export SKILLCOME_RESUME_STEP=120
+  unset SKILLCOME_RESUME_CHANNEL SKILLCOME_RESUME_SOURCE_CHANNEL
+  export OPENAI_COMPATIBLE_BASE_URL="https://apicz.boyuerichdata.com/v1"
+  export OPENAI_COMPATIBLE_MODEL="z-ai/glm-5.3-flash"
+  export SKILLOPT_WORKERS=2 SKILLCOME_DEV_BATCH=4
+  TRACE=1
+  run_skillcome triviaqa full 43
+)
+```
+
 ### 5.1 GLM-5.3-Flash 跨渠道续跑
 
 用一个环境变量 `SKILLCOME_RESUME_CHANNEL` 选择本次迁移的目标渠道。必须同时指定 `SKILLCOME_RESUME_FROM` 和 `SKILLCOME_RESUME_STEP`。答题和优化器须使用相同的原模型 ID，迁移时同时切换到目标模型和端点。

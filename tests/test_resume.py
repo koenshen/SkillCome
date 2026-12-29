@@ -1,5 +1,6 @@
 """Offline end-to-end checks for the opt-in SkillCome rollback path."""
 
+import hashlib
 import json
 import os
 import sys
@@ -221,6 +222,103 @@ class ResumeTests(unittest.TestCase):
         self.assertNotIn("resume", result)
         self.assertEqual(result["total_steps"], 8)
 
+    @staticmethod
+    def separate_receipts(old):
+        # Simulate failure after uncommitted work has already modified both banks.
+        # Separate the retained receipts from the suffix independently of test speed.
+        trace = old / "traces/target.jsonl"
+        saved = read(old / "history.json")
+        cut = (old / "steps/step_0003/step_record.json").stat().st_mtime
+        calls = 8 + sum(z["tokens"].get("rollout", {}).get("calls", 0) for z in saved[:3])
+        calls += saved[1]["rollout_n"]  # skip_no_patches has no step counters
+        receipts = list(map(json.loads, trace.read_text().splitlines()))
+        for j, rec in enumerate(receipts):
+            rec["timestamp"] = datetime.fromtimestamp(cut + (-1 if j < calls else 1),
+                                                       timezone.utc).isoformat()
+        trace.write_text("".join(json.dumps(a) + "\n" for a in receipts))
+        return calls, saved
+
+    def triviaqa_fixture(self):
+        from scripts.fixed_splits import register_fixed_splits
+
+        self.split = self.split.rename(self.root / "triviaqa_split")
+        reference = {}
+        for part in ("train", "val", "test"):
+            data = (self.split / part / "items.json").read_bytes()
+            reference[part] = {"count": len(json.loads(data)), "sha256": hashlib.sha256(data).hexdigest()}
+        manifest = self.root / "triviaqa.json"
+        manifest.write_text(json.dumps(reference))
+        for target, value in (("scripts.fixed_splits.MANIFEST_DIR", self.root),
+                              ("skillopt.engine.resume._TRIVIAQA_MANIFEST", manifest)):
+            replacement = patch(target, value)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+
+        src = self.root / "old"
+        register_fixed_splits("triviaqa", self.split, src)
+        _, control, expected, _ = self.train("old", benchmark="triviaqa")
+        # Move the dataset, leaving the original run's recorded absolute path inaccessible.
+        dest = self.root / "new"
+        (self.root / "other").mkdir()
+        self.split = self.split.rename(self.root / "other/triviaqa_split")
+        register_fixed_splits("triviaqa", self.split, dest)
+        return src, dest, control, expected
+
+    def test_triviaqa_relocation_replays_without_old_data(self):
+        src, dest, control, expected = self.triviaqa_fixture()
+        self.separate_receipts(src)
+        original = {p: p.stat().st_mtime_ns for p in src.rglob("*")}
+        self.assertFalse(Path(read(src / "config.json")["split_dir"]).exists())
+        _, qa, got, _ = self.train(dest.name, src.name, 4, benchmark="triviaqa")
+        self.assertEqual(got["resume"]["retained_steps"], 3)
+        self.assertEqual(qa.inputs, {i: v for i, v in control.inputs.items() if i >= 4})
+        self.assertEqual(got["token_summary"], expected["token_summary"])
+        self.assertEqual(qa.test_skills, control.test_skills)
+        self.assertEqual(read(dest / "split_manifest.json")["split_dir"], str(self.split.resolve()))
+        self.assertEqual(original, {p: p.stat().st_mtime_ns for p in src.rglob("*")})
+
+    def test_triviaqa_relocation_rejects_noncanonical_inputs(self):
+        from skillopt.engine.resume import Rollback
+
+        src, dest, _, _ = self.triviaqa_fixture()
+        os.environ.update(SKILLCOME_RESUME_FROM=str(src), SKILLCOME_RESUME_STEP="4",
+                          LLM_TRACE_DIR=str(dest / "traces"))
+        cfg = dict(read(src / "config.json"), split_dir=str(self.split), out_root=str(dest))
+
+        def reject(**changes):
+            with self.assertRaisesRegex(ValueError, "configuration mismatch"):
+                Rollback(dest).prepare(dict(cfg, **changes), None, None, None, None, None)
+
+        reject(seed=999)
+        reject(workers=999)
+        reject(benchmark="hotpotqa")
+        for part in ("train", "val", "test"):
+            path = self.split / part / "items.json"
+            data = path.read_bytes()
+            path.write_bytes(data + b" ")
+            reject()
+            path.write_bytes(data)
+            earlier = path.with_name("000.json")
+            earlier.write_bytes(data)
+            reject()
+            earlier.unlink()
+        for run in (src, dest):
+            path = run / "split_manifest.json"
+            saved = path.read_bytes()
+            path.unlink()
+            reject()
+            path.write_text(json.dumps(dict(json.loads(saved), split_dir="stale/triviaqa_split")))
+            reject()
+            path.write_bytes(saved)
+        # Even matching source and destination claims cannot replace the repository hashes.
+        for run in (src, dest):
+            path = run / "split_manifest.json"
+            content = read(path)
+            content["splits"]["train"]["sha256"] = "0" * 64
+            path.write_text(json.dumps(content))
+        reject()
+        self.assertFalse((dest / "resume.json").exists())
+
     def test_replay(self):
         self.check_replay(parallel=False)
 
@@ -254,18 +352,8 @@ class ResumeTests(unittest.TestCase):
                     opts.update(target_model="z-ai/glm-5.3-flash", optimizer_model="z-ai/glm-5.3-flash",
                                 workers=workers, analyst_workers=workers)
                 old, control, expected, before = self.train(arm, **opts)
-                # Simulate failure after uncommitted work has already modified both banks.
-                # Separate the retained receipts from the suffix independently of test speed.
+                calls, saved = self.separate_receipts(old)
                 trace = old / "traces/target.jsonl"
-                saved = read(old / "history.json")
-                cut = (old / "steps/step_0003/step_record.json").stat().st_mtime
-                calls = 8 + sum(z["tokens"].get("rollout", {}).get("calls", 0) for z in saved[:3])
-                calls += saved[1]["rollout_n"]  # skip_no_patches has no step counters
-                receipts = list(map(json.loads, trace.read_text().splitlines()))
-                for j, rec in enumerate(receipts):
-                    rec["timestamp"] = datetime.fromtimestamp(cut + (-1 if j < calls else 1),
-                                                               timezone.utc).isoformat()
-                trace.write_text("".join(json.dumps(a) + "\n" for a in receipts))
                 initial = {f: f.stat().st_mtime_ns for f in old.rglob("*")}
                 flag = "1" if parallel else "0"
                 with patch.dict(os.environ, SKILLCOME_PARALLEL_ROLLOUT=flag):

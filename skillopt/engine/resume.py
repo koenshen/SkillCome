@@ -1,6 +1,8 @@
 """Opt-in SkillCome rollback at a completed step boundary, never in place."""
 from __future__ import annotations
 
+import glob
+import hashlib
 import json
 import os
 import shutil
@@ -15,6 +17,8 @@ from skillopt.group_relative.memory import ContrastMemoryBank
 from skillopt.optimizer.slow_update import inject_empty_slow_update_field, replace_slow_update_field
 from skillopt.utils import compute_score, skill_hash
 
+_TRIVIAQA_MANIFEST = Path(__file__).resolve().parents[2] / "data/fixed_manifests/triviaqa.json"
+
 
 def _check(ok, message):
     if not ok:
@@ -23,6 +27,33 @@ def _check(ok, message):
 
 def _read(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _verified_triviaqa_relocation(old, cfg, src, dst):
+    """Allow only a path change for the same canonical, materialized TriviaQA split."""
+    try:
+        reference = _read(_TRIVIAQA_MANIFEST)
+        for config, run in ((old, src), (cfg, dst)):
+            if (config.get("benchmark") != "triviaqa" or config.get("env") != "searchqa"
+                    or config.get("split_mode") != "split_dir"
+                    or Path(config["split_dir"]).name != "triviaqa_split"):
+                return False
+            expected = {"benchmark": "triviaqa", "split_dir": config["split_dir"], "splits": reference}
+            if _read(run / "split_manifest.json") != expected:
+                return False
+
+        # SplitDataLoader reads the first sorted JSON. Never open the old machine's path.
+        for part in ("train", "val", "test"):
+            path = Path(cfg["split_dir"]) / part / "items.json"
+            if min(glob.glob(str(path.parent / "*.json")), default=None) != str(path):
+                return False
+            data = path.read_bytes()
+            if (hashlib.sha256(data).hexdigest() != reference[part]["sha256"]
+                    or len(json.loads(data)) != reference[part]["count"]):
+                return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return True
 
 
 def _write(path, value):
@@ -269,7 +300,8 @@ class Rollback:
             allowed.add("selection_budget_multiplier")
         diff = sorted(k for k in old.keys() | cfg.keys() if k not in allowed
                       and not k.endswith("api_key") and old.get(k) != cfg.get(k))
-        _check(not diff, f"configuration mismatch: {diff}")
+        relocated = diff == ["split_dir"] and _verified_triviaqa_relocation(old, cfg, self.src, self.dst)
+        _check(not diff or relocated, f"configuration mismatch: {diff}")
         _check(cfg["env"] in ("searchqa", "bird") and sampler is not None and failure is not None
                and cfg.get("group_dual_memory_enabled") and cfg["accumulation"] == 1
                and cfg["lr_control_mode"] == "fixed" and cfg["skill_update_mode"] == "patch"
@@ -277,7 +309,7 @@ class Rollback:
                and cfg.get("selection_eval_repeats", 1) == 1 and cfg.get("gate_metric", "hard") == "hard"
                and not cfg.get("selection_baseline_results_path"), "unsupported training configuration")
         _check(self.keep <= cfg["total_steps"], "step beyond training plan")
-        if (self.dst / "split_manifest.json").exists():
+        if not relocated and (self.dst / "split_manifest.json").exists():
             _check(_read(self.dst / "split_manifest.json") == _read(self.src / "split_manifest.json"),
                    "fixed split mismatch")
         _check(self._retain("skills/skill_v0000.md").read_text() == initial, "initial skill changed")
