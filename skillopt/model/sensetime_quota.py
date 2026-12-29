@@ -1,17 +1,22 @@
-"""SenseTime quota waits for a single experiment, isolated from ordinary API retries."""
+"""SenseTime quota and SCNet rate-limit waits, isolated from ordinary API retries."""
 from __future__ import annotations
 
+import math
 import threading
 import time
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
+from random import SystemRandom
 from urllib.parse import urlsplit
 
 _INTERVAL = 180
 _MAX_WAIT = 6 * 60 * 60
 _ROUNDS = _MAX_WAIT // _INTERVAL
 _MESSAGE = "已达到使用限制或余额不足"
+_SCNET_MESSAGE = "Request Rate Reaches Maximum Limit"
+_jitter = SystemRandom()  # Keep retries independent of seeded training and sampling.
 _exhausted = threading.Event()
 _timer: ContextVar[RolloutTimer | None] = ContextVar("rollout_timer", default=None)
 
@@ -73,56 +78,104 @@ def _quota_error(err: Exception) -> bool:
     return str(code) == "400001"
 
 
+def _scnet_rate_limit(err: Exception) -> bool:
+    if getattr(err, "status_code", None) != 429:
+        return False
+    # The SDK can expose a plain string, a nested error or an unwrapped message.
+    detail = getattr(err, "body", None)
+    if isinstance(detail, dict):
+        detail = detail.get("error", detail)
+    if isinstance(detail, dict):
+        detail = detail.get("message")
+    return _SCNET_MESSAGE in str(detail) or _SCNET_MESSAGE in str(err)
+
+
+def _retry_after(err: Exception, now: datetime) -> float:
+    headers = getattr(getattr(err, "response", None), "headers", None)
+    if not headers:
+        return 0.0
+    value = headers.get("Retry-After") or headers.get("retry-after")
+    if not isinstance(value, str):
+        return 0.0
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            seconds = (parsedate_to_datetime(value) - now).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+    return seconds if math.isfinite(seconds) and seconds > 0 else 0.0
+
+
 class QuotaRetry:
     """One deadline per logical request, including any intervening ordinary retries."""
 
     def __init__(self, client, stage: str):
-        self.enabled = urlsplit(str(getattr(client, "base_url", ""))).hostname == "token.sensetime.com"
+        host = urlsplit(str(getattr(client, "base_url", ""))).hostname
+        self.scnet = host == "api.scnet.cn"
+        self.enabled = self.scnet or host == "token.sensetime.com"
+        self.should_wait = _scnet_rate_limit if self.scnet else _quota_error
+        self.label = "SCNET RATE" if self.scnet else "SENSETIME QUOTA"
+        self.error = f"429 {_SCNET_MESSAGE}" if self.scnet else f"400001 {_MESSAGE}"
         self.stage = stage
         self.deadline = None
         self.rounds = 0
         self.waited = 0.0
+        self.round_suffix = "" if self.scnet else f"/{_ROUNDS}"
 
     def call(self, create, **kwargs):
         if not self.enabled:
             return create(**kwargs)
         while not _exhausted.is_set():
             started = time.monotonic()
+            if self.scnet and self.deadline is not None and started >= self.deadline:
+                self._exhaust()
             try:
                 response = create(**kwargs)
             except Exception as err:
-                if not _quota_error(err):
+                if not self.should_wait(err):
                     raise
                 timer = _timer.get()
                 with timer.pause(started) if timer else nullcontext():
-                    self._wait()
+                    self._wait(err)
                 continue
             if self.rounds:
-                print(f"[SENSETIME QUOTA RECOVERED] Stage: {self.stage} "
-                      f"Retry rounds: {self.rounds}/{_ROUNDS} "
+                print(f"[{self.label} RECOVERED] Stage: {self.stage} "
+                      f"Retry rounds: {self.rounds}{self.round_suffix} "
                       f"Total wait: {timedelta(seconds=round(self.waited))}", flush=True)
             return response
         raise SenseTimeQuotaExhausted(1)
 
-    def _wait(self) -> None:
+    def _exhaust(self) -> None:
+        _exhausted.set()  # Wake other workers in this experiment only.
+        print(f"[{datetime.now().astimezone():%F %T}] [{self.label} EXHAUSTED] Stage: {self.stage} "
+              f"Error: {self.error}. Terminating current experiment.", flush=True)
+        raise SenseTimeQuotaExhausted(1) from None
+
+    def _wait(self, err: Exception) -> None:
         start = time.monotonic()
         if self.deadline is None:
             self.deadline = start + _MAX_WAIT
         remaining = self.deadline - start
         now = datetime.now().astimezone()
-        if remaining <= 0 or self.rounds >= _ROUNDS:
-            _exhausted.set()  # Wake other workers in this experiment only.
-            print(f"[{now:%F %T}] [SENSETIME QUOTA EXHAUSTED] Stage: {self.stage} "
-                  f"Error: 400001 {_MESSAGE}. Terminating current experiment.", flush=True)
-            raise SenseTimeQuotaExhausted(1) from None
+        if remaining <= 0 or (not self.scnet and self.rounds >= _ROUNDS):
+            self._exhaust()
 
-        delay = min(_INTERVAL, remaining)
+        interval = _INTERVAL
+        if self.scnet:
+            # Spread concurrent workers over 15-30, 30-60, 60-120, then 90-180 seconds.
+            cap = min(30 * 2 ** min(self.rounds, 3), _INTERVAL)
+            interval = max(_retry_after(err, now), _jitter.uniform(cap / 2, cap))
+        delay = min(interval, remaining)
         self.rounds += 1
-        print(f"[{now:%F %T}] [SENSETIME QUOTA LIMIT]\n"
-              f"Error: 400001 {_MESSAGE}\nStage: {self.stage}\n"
-              f"Retry round: {self.rounds}/{_ROUNDS}\n"
+        next_retry = "none (deadline)" if self.scnet and delay >= remaining else (
+            now + timedelta(seconds=delay)
+        ).strftime("%F %T")
+        print(f"[{now:%F %T}] [{self.label} LIMIT]\n"
+              f"Error: {self.error}\nStage: {self.stage}\n"
+              f"Retry round: {self.rounds}{self.round_suffix}\n"
               f"Waiting start: {now:%F %T}\n"
-              f"Next retry: {now + timedelta(seconds=delay):%F %T}\n"
+              f"Next retry: {next_retry}\n"
               f"Deadline: {now + timedelta(seconds=remaining):%F %T}", flush=True)
         if _exhausted.wait(delay):
             raise SenseTimeQuotaExhausted(1) from None

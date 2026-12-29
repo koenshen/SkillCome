@@ -242,6 +242,14 @@ run_skillcome searchqa esv 42 4
 
 沿用当前渠道续跑时，执行 `unset SKILLCOME_RESUME_CHANNEL`。空字符串、多个渠道或未知值都会报错。旧命令中的 `SKILLCOME_RESUME_SILICONFLOW=1` 已停用，请先取消旧变量并改用 `SKILLCOME_RESUME_CHANNEL=siliconflow`。可选的 `SKILLCOME_RESUME_SOURCE_CHANNEL` 用于追溯。GLM 从超算互联网切回 APICZ 时可声明 `scnet`，其余两条 GLM 路径可声明 `apicz`。
 
+#### 超算互联网请求速率限制
+
+只有当主机为 `api.scnet.cn`、HTTP 状态码为 429 且消息包含 `Request Rate Reaches Maximum Limit` 时，SkillCome 才会自动等待并重发同一请求。该规则适用于答题、反思和编辑等模型调用，无需设置新开关。
+
+- 从首次命中限流开始，每个请求最多等待 6 小时。前 3 次等待分别在 15–30、30–60、60–120 秒内随机取值，之后为 90–180 秒。若服务端的 `Retry-After`（秒数或 HTTP 日期）要求等待更久，则优先遵守该时间，仍受 6 小时上限约束。
+- 限流等待不消耗普通重试次数，只暂停受影响题目的整题计时。SQL 执行超时保持原值。请求恢复后只记录一次成功调用的用量和 Trace。日志中的 `SCNET RATE LIMIT`、`SCNET RATE RECOVERED` 和 `SCNET RATE EXHAUSTED` 分别表示等待、恢复和到期。到期仍未恢复时，当前实验以退出码 1 结束，限流不会被计为答错。
+- 其他 429（例如 `Token Plan quota has been exceeded`）、鉴权失败和其他渠道沿用原有处理逻辑。商汤的 400001 额度等待仍为每 180 秒一次，最多 120 轮。
+
 #### DeepSeek 从商汤切换到超算互联网
 
 商汤和 APICZ 的 DeepSeek 模型 ID 相同，旧配置可能没有保存端点。可按原实验记录声明来源 `sensetime` 或 `apicz`，从超算互联网切回时可声明 `scnet`。程序会核对两个角色的目标模型和实际端点。使用原渠道继续时，请清除之前的来源声明。商汤额度错误的 6 小时等待逻辑仅适用于商汤端点。
