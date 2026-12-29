@@ -433,7 +433,7 @@ class ResumeTests(unittest.TestCase):
         dst = self.root / "missing-source"
         argv = ["train.py", "--benchmark", "triviaqa", "--config", str(ROOT / "configs/group_method/triviaqa.yaml"),
                 "--target-model", "zai-org/GLM-5.3-Flash", "--split-dir", str(self.split), "--out-root", str(dst)]
-        for channel in ("siliconflow", "scnet", "apicz"):
+        for channel in ("siliconflow", "scnet", "apicz", "sensetime"):
             with (self.subTest(channel=channel), patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL=channel),
                   patch.object(sys, "argv", argv), self.assertRaisesRegex(ValueError, "both")):
                 train.main()
@@ -442,6 +442,43 @@ class ResumeTests(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "SKILLCOME_RESUME_CHANNEL=siliconflow")):
             train.main()
         self.assertFalse(dst.exists())
+
+    def test_deepseek_channel_replay(self):
+        model, event = "deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash-1017-Event"
+        endpoints = {"scnet": "https://api.scnet.cn/api/llm/v1",
+                     "sensetime": "https://token.sensetime.com/api/v1",
+                     "apicz": "https://apicz.boyuerichdata.com/v1"}
+        opts = dict(workers=24, analyst_workers=24, selection_budget_multiplier=4,
+                    sampling_mode="fixed_random", fixed_keep_ratio=0.25, fixed_budget="cumulative",
+                    selection_early_stop=True, rollouts_per_item=8, rollout_budget_per_step=32,
+                    min_valid_rollouts=6)
+        old, _, expected, _ = self.train("old", target_model=model, optimizer_model=model, **opts)
+        self.separate_receipts(old)
+        for source, dest in (("sensetime", "scnet"), ("apicz", "scnet"), ("scnet", "sensetime"),
+                             ("scnet", "apicz"), ("apicz", "sensetime"), ("sensetime", "apicz")):
+            target = event if dest == "scnet" else model
+            parent, step = ("sensetime-scnet", 5) if source == "scnet" else ("old", 4)
+            endpoint = endpoints[dest]
+            with (self.subTest(source=source, dest=dest),
+                  patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL=dest, SKILLCOME_PARALLEL_ROLLOUT="1"),
+                  patch.multiple(azure_openai, TARGET_ENDPOINT=endpoint, OPTIMIZER_ENDPOINT=endpoint + "/",
+                                 TARGET_AUTH_MODE="openai_compatible", OPTIMIZER_AUTH_MODE="openai_compatible")):
+                if source != "apicz":
+                    os.environ["SKILLCOME_RESUME_SOURCE_CHANNEL"] = source
+                dst, _, got, _ = self.train(f"{source}-{dest}", parent, step,
+                                            target_model=target, optimizer_model=target, **opts)
+                info = read(dst / "resume.json")
+                audit = info[f"{dest}_migration"]
+                self.assertEqual(info["retained_steps"], step - 1)
+                self.assertEqual(audit["declared_source_channel"], None if source == "apicz" else source)
+                self.assertEqual(audit["destination_endpoint"], endpoint)
+                self.assertEqual(audit["destination"]["target_model"], target)
+                self.assertEqual(got["token_summary"], expected["token_summary"])
+                self.assertEqual(read(dst / "phase_token_usage.json"), read(old / "phase_token_usage.json"))
+
+    def test_deepseek_is_explicit_and_strict(self):
+        self.check_fixed_migration("scnet", "deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash-1017-Event",
+                                   "https://api.scnet.cn/api/llm/v1")
 
     def test_scnet_is_explicit_and_strict(self):
         self.check_fixed_migration("scnet", "z-ai/glm-5.3-flash", "GLM-5.3-Flash-Event",
@@ -473,11 +510,19 @@ class ResumeTests(unittest.TestCase):
             reject("configuration mismatch")
         for channel in ("", "1", "unknown", "scnet,siliconflow"):
             with self.subTest(channel=channel), patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL=channel):
-                reject("must be siliconflow, scnet or apicz")
+                reject("must be siliconflow, scnet, apicz or sensetime")
         with patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL="siliconflow"):
             reject("target_model")
         with patch.multiple(azure_openai, TARGET_ENDPOINT=endpoint, OPTIMIZER_ENDPOINT=endpoint,
+                            TARGET_DEPLOYMENT=target, OPTIMIZER_DEPLOYMENT=target,
                             TARGET_AUTH_MODE="openai_compatible", OPTIMIZER_AUTH_MODE="openai_compatible"):
+            if source == "deepseek-v4.1-flash-1017":
+                for role in ("TARGET", "OPTIMIZER"):
+                    with patch.object(azure_openai, f"{role}_DEPLOYMENT", source):
+                        reject("deployment")
+                reject("target_model", target_model="GLM-5.3-Flash-Event", optimizer_model="GLM-5.3-Flash-Event")
+                with patch("skillopt.engine.resume._read", return_value=cfg):
+                    reject("target_model")
             with patch.dict(os.environ, SKILLCOME_RESUME_SOURCE_CHANNEL=destination):
                 reject("source channel")
             reject("target_model", target_model="GLM-5.3-Flash")
@@ -493,6 +538,7 @@ class ResumeTests(unittest.TestCase):
             reject("seed", seed=999)
             reject("sql_timeout", sql_timeout=1)
             reject("selection_early_stop_batch", selection_early_stop_batch=123)
+            reject("selection_budget_multiplier", selection_budget_multiplier=4)
 
     def test_siliconflow_is_explicit_and_strict(self):
         from skillopt.engine.resume import Rollback

@@ -226,7 +226,7 @@ run_skillcome searchqa esv 42 4
 )
 ```
 
-### 5.1 GLM-5.3-Flash 跨渠道续跑
+### 5.1 GLM-5.3-Flash 和 DeepSeek 跨渠道续跑
 
 用一个环境变量 `SKILLCOME_RESUME_CHANNEL` 选择本次迁移的目标渠道。必须同时指定 `SKILLCOME_RESUME_FROM` 和 `SKILLCOME_RESUME_STEP`。答题和优化器须使用相同的原模型 ID，迁移时同时切换到目标模型和端点。
 
@@ -236,8 +236,40 @@ run_skillcome searchqa esv 42 4
 | `siliconflow` | `z-ai/glm-5.3-flash` | `zai-org/GLM-5.3-Flash` | `https://api.siliconflow.cn/v1` | 可调整为正整数 |
 | `scnet` | `z-ai/glm-5.3-flash` | `GLM-5.3-Flash-Event` | `https://api.scnet.cn/api/llm/v1` | 保持原并发 |
 | `apicz` | `GLM-5.3-Flash-Event` | `z-ai/glm-5.3-flash` | `https://apicz.boyuerichdata.com/v1` | 保持原并发 |
+| `scnet` | `deepseek-v4.1-flash-1017` | `DeepSeek-V4.1-Flash-1017-Event` | `https://api.scnet.cn/api/llm/v1` | 保持原并发 |
+| `sensetime` | `DeepSeek-V4.1-Flash-1017-Event` 或 APICZ 的 `deepseek-v4.1-flash-1017` | `deepseek-v4.1-flash-1017` | `https://token.sensetime.com/api/v1` | 保持原并发 |
+| `apicz` | `DeepSeek-V4.1-Flash-1017-Event` 或商汤的 `deepseek-v4.1-flash-1017` | `deepseek-v4.1-flash-1017` | `https://apicz.boyuerichdata.com/v1` | 保持原并发 |
 
-沿用当前渠道续跑时，执行 `unset SKILLCOME_RESUME_CHANNEL`。空字符串、多个渠道或未知值都会报错。旧命令中的 `SKILLCOME_RESUME_SILICONFLOW=1` 已停用，请先取消旧变量并改用 `SKILLCOME_RESUME_CHANNEL=siliconflow`。可选的 `SKILLCOME_RESUME_SOURCE_CHANNEL` 用于追溯。切回 APICZ 时如需声明来源，请设为 `scnet`，其余两条迁移路径设为 `apicz`。
+沿用当前渠道续跑时，执行 `unset SKILLCOME_RESUME_CHANNEL`。空字符串、多个渠道或未知值都会报错。旧命令中的 `SKILLCOME_RESUME_SILICONFLOW=1` 已停用，请先取消旧变量并改用 `SKILLCOME_RESUME_CHANNEL=siliconflow`。可选的 `SKILLCOME_RESUME_SOURCE_CHANNEL` 用于追溯。GLM 从超算互联网切回 APICZ 时可声明 `scnet`，其余两条 GLM 路径可声明 `apicz`。
+
+#### DeepSeek 从商汤切换到超算互联网
+
+商汤和 APICZ 的 DeepSeek 模型 ID 相同，旧配置可能没有保存端点。可按原实验记录声明来源 `sensetime` 或 `apicz`，从超算互联网切回时可声明 `scnet`。程序会核对两个角色的目标模型和实际端点。使用原渠道继续时，请清除之前的来源声明。商汤额度错误的 6 小时等待逻辑仅适用于商汤端点。
+
+先确认旧进程已停止、目标渠道支持对应模型，再按第 2、3 节设置输出上限并定义 `run_skillcome`。以下示例保留 BIRD RTS 25%、8× 编辑预算、seed 44 的前 79 步，从第 80 步重做。请按原配置替换路径、步号、并发、Dev 检查批量和编辑倍率，保留旧目录及原始 Trace。换回商汤或切换到 APICZ 时，按上表替换目标渠道、端点、模型 ID 及密钥，并更新或取消来源声明。
+
+```bash
+(
+  export SKILLCOME_RESUME_FROM="/absolute/path/to/previous_run"
+  export SKILLCOME_RESUME_STEP=80
+  export SKILLCOME_RESUME_CHANNEL=scnet
+  export SKILLCOME_RESUME_SOURCE_CHANNEL=sensetime
+  export OPENAI_COMPATIBLE_BASE_URL="https://api.scnet.cn/api/llm/v1"
+  export OPENAI_COMPATIBLE_MODEL="DeepSeek-V4.1-Flash-1017-Event"
+  read -rsp 'SCNet API key: ' OPENAI_COMPATIBLE_API_KEY || exit 1
+  echo
+  export OPENAI_COMPATIBLE_API_KEY
+  export SKILLCOME_CODE_ROOT=/data/xuancheng/github
+  export SKILLCOME_SPLIT_DIR=/data/xuancheng/datasets/bird_split
+  export SKILLCOME_BIRD_DB_ROOT=/data/xuancheng/datasets/bird/dev_databases
+  export SKILLCOME_RUNS_ROOT=/data/xuancheng/outputs-acl-2027/bird/skillcome/deepseek-v4.1-flash-1017
+  export SKILLCOME_DEV_BATCH=24
+  export SKILLOPT_WORKERS=24
+  export SKILLCOME_PARALLEL_ROLLOUT=1
+  TRACE=1
+  run_skillcome bird rts025 44 8
+)
+```
 
 #### SiliconFlow
 
@@ -263,7 +295,7 @@ run_skillcome searchqa esv 42 4
 )
 ```
 
-#### 超算互联网（SCNet）
+#### GLM 从 APICZ 切换到超算互联网（SCNet）
 
 仅适用于能够调用 `GLM-5.3-Flash-Event` 且允许批量 API 调用的量包。原始目录须保留 Trace 与时间戳。迁移时保留原来的 `workers`、`analyst_workers`、数据路径、采样和编辑预算等设置。渠道变化可能影响模型输出、延迟和超时率。
 
@@ -296,7 +328,7 @@ run_skillcome searchqa esv 42 4
 
 `SKILLCOME_DEV_BATCH` 对应旧配置的 `selection_early_stop_batch`，与并发数和训练批量分别校验。若旧 BIRD RTS 实验使用 24，需设为 24，选择对应的 `rts025` 或 `rts050`，并分别填写该组的源目录和首次受影响步号。第 3 节函数的路径和 Dev 批量在未指定时沿用原默认值。
 
-#### 从超算互联网切回 APICZ
+#### GLM 从超算互联网切回 APICZ
 
 确认 SCNet 进程已停止，保留各段结果和 Trace。恢复源应指向最近一段 SCNet 结果目录，保留其中的 `resume_usage/`。例如 BIRD Original、seed 44 在 SCNet 上完成第 17 步，第 18 步首次受到额度影响，可在定义第 3 节的 `run_skillcome` 后按下例恢复。请按原配置替换路径、策略、Dev 批量和步号。
 
@@ -325,7 +357,7 @@ run_skillcome searchqa esv 42 4
 )
 ```
 
-启动后核对新目录 `resume.json` 中的 `first_redone_step`、`retained_steps` 和对应的 `apicz_migration`、`scnet_migration` 或 `siliconflow_migration`。迁移记录包含新旧模型、并发和目标端点，不记录密钥。新 Trace 分段写入新目录，旧结果保持原样。
+启动后核对新目录 `resume.json` 中的 `first_redone_step`、`retained_steps` 和对应的 `apicz_migration`、`scnet_migration`、`sensetime_migration` 或 `siliconflow_migration`。迁移记录包含新旧模型、并发和目标端点，不记录密钥。新 Trace 分段写入新目录，旧结果保持原样。
 
 ## 6. 可选：首轮完成后并行采样
 

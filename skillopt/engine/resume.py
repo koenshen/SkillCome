@@ -158,21 +158,41 @@ _GLM_DESTINATIONS = {
     "scnet": ("GLM-5.3-Flash-Event", "https://api.scnet.cn/api/llm/v1"),
     "apicz": ("z-ai/glm-5.3-flash", "https://apicz.boyuerichdata.com/v1"),
 }
+_DEEPSEEK_DESTINATIONS = {
+    "sensetime": ("deepseek-v4.1-flash-1017", "https://token.sensetime.com/api/v1"),
+    "apicz": ("deepseek-v4.1-flash-1017", "https://apicz.boyuerichdata.com/v1"),
+    "scnet": ("DeepSeek-V4.1-Flash-1017-Event", "https://api.scnet.cn/api/llm/v1"),
+}
 
 
-def _glm_migration(old, cfg, channel):
-    """Allow only the selected GLM route. Never serialize credentials or arbitrary URLs."""
+def _channel_migration(old, cfg, channel):
+    """Allow only the selected route. Never serialize credentials or arbitrary URLs."""
     from skillopt.model import azure_openai
 
-    source_channel = "scnet" if channel == "apicz" else "apicz"
-    source = _GLM_DESTINATIONS[source_channel][0]
-    target, endpoint = _GLM_DESTINATIONS[channel]
+    source = old.get("target_model")
+    # SenseTime and APICZ serve the same DeepSeek ID. Older checkpoints omit URLs.
+    source_channels = {name for name, (model, _) in _DEEPSEEK_DESTINATIONS.items() if model == source}
+    deepseek = bool(source_channels)
+    if deepseek:
+        source_channels.discard(channel)
+        _check(channel in _DEEPSEEK_DESTINATIONS and bool(source_channels),
+               f"unsupported {channel} migration for target_model")
+        target, endpoint = _DEEPSEEK_DESTINATIONS[channel]
+    else:
+        _check(channel in _GLM_DESTINATIONS, f"unsupported {channel} migration for target_model")
+        source_channel = "scnet" if channel == "apicz" else "apicz"
+        source_channels = {source_channel}
+        source = _GLM_DESTINATIONS[source_channel][0]
+        target, endpoint = _GLM_DESTINATIONS[channel]
     for role in ("target", "optimizer"):
         field = f"{role}_model"
         _check(old.get(field) == source and cfg.get(field) == target,
                f"unsupported {channel} migration for {field}")
         # Inspect the resolved client settings: role-specific endpoints can override
         # the shared endpoint and legacy config.json files usually omit both.
+        if deepseek:
+            deployment = azure_openai.TARGET_DEPLOYMENT if role == "target" else azure_openai.OPTIMIZER_DEPLOYMENT
+            _check(deployment == target, f"unexpected {channel} deployment for {role}")
         client = azure_openai._role_config(role)
         _check(cfg.get(f"{role}_backend") == "openai_chat"
                and client["auth_mode"] in ("openai_compatible", "compat", "openai")
@@ -184,7 +204,8 @@ def _glm_migration(old, cfg, channel):
     # A legacy run may have set the source URL only in its environment.
     # Keep the operator's declaration separate from verified runtime settings.
     declared = os.environ.get("SKILLCOME_RESUME_SOURCE_CHANNEL")
-    _check(declared in (None, source_channel), f"expected source channel {source_channel}")
+    _check(declared is None or declared in source_channels,
+           f"expected source channel in {sorted(source_channels)}")
     return {
         "source": {k: old[k] for k in _MIGRATION_FIELDS},
         "declared_source_channel": declared,
@@ -200,8 +221,9 @@ class Rollback:
         _check(src and step.isdecimal() and int(step) > 0,
                "set both SKILLCOME_RESUME_FROM and SKILLCOME_RESUME_STEP (first step to redo)")
         self.channel = os.environ.get("SKILLCOME_RESUME_CHANNEL")
-        _check(self.channel is None or self.channel in _GLM_DESTINATIONS,
-               "SKILLCOME_RESUME_CHANNEL must be siliconflow, scnet or apicz")
+        _check(self.channel is None or self.channel in _GLM_DESTINATIONS
+               or self.channel in _DEEPSEEK_DESTINATIONS,
+               "SKILLCOME_RESUME_CHANNEL must be siliconflow, scnet, apicz or sensetime")
         self.keep = int(step) - 1
         self.src = Path(src).expanduser().resolve(strict=True)
         self.dst = Path(output).resolve()
@@ -290,7 +312,7 @@ class Rollback:
 
     def prepare(self, cfg, initial, panel, sampler, failure, scheduler):
         old = _read(self.src / "config.json")
-        migration = _glm_migration(old, cfg, self.channel) if self.channel else None
+        migration = _channel_migration(old, cfg, self.channel) if self.channel else None
         allowed = {"out_root"}
         if migration:
             allowed.update(("target_model", "optimizer_model"))
