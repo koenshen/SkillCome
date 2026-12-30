@@ -234,11 +234,13 @@ run_skillcome searchqa esv 42 4
 |---|---|---|---|---|
 | 不设置 | 任意 | 保持当前模型 | 沿用原渠道配置 | 保持原并发 |
 | `siliconflow` | `z-ai/glm-5.3-flash` | `zai-org/GLM-5.3-Flash` | `https://api.siliconflow.cn/v1` | 可调整为正整数 |
-| `scnet` | `z-ai/glm-5.3-flash` | `GLM-5.3-Flash-Event` | `https://api.scnet.cn/api/llm/v1` | 保持原并发 |
-| `apicz` | `GLM-5.3-Flash-Event` | `z-ai/glm-5.3-flash` | `https://apicz.boyuerichdata.com/v1` | 保持原并发 |
-| `scnet` | `deepseek-v4.1-flash-1017` | `DeepSeek-V4.1-Flash-1017-Event` | `https://api.scnet.cn/api/llm/v1` | 保持原并发 |
-| `sensetime` | `DeepSeek-V4.1-Flash-1017-Event` 或 APICZ 的 `deepseek-v4.1-flash-1017` | `deepseek-v4.1-flash-1017` | `https://token.sensetime.com/api/v1` | 保持原并发 |
-| `apicz` | `DeepSeek-V4.1-Flash-1017-Event` 或商汤的 `deepseek-v4.1-flash-1017` | `deepseek-v4.1-flash-1017` | `https://apicz.boyuerichdata.com/v1` | 保持原并发 |
+| `scnet` | `z-ai/glm-5.3-flash` | `GLM-5.3-Flash` 或 `GLM-5.3-Flash-Event` | `https://api.scnet.cn/api/llm/v1` | 保持原并发 |
+| `apicz` | `GLM-5.3-Flash` 或 `GLM-5.3-Flash-Event` | `z-ai/glm-5.3-flash` | `https://apicz.boyuerichdata.com/v1` | 保持原并发 |
+| `scnet` | `deepseek-v4.1-flash-1017` | `DeepSeek-V4.1-Flash-1017` 或 `DeepSeek-V4.1-Flash-1017-Event` | `https://api.scnet.cn/api/llm/v1` | 保持原并发 |
+| `sensetime` | `DeepSeek-V4.1-Flash-1017` 或 `DeepSeek-V4.1-Flash-1017-Event` 或 APICZ 的 `deepseek-v4.1-flash-1017` | `deepseek-v4.1-flash-1017` | `https://token.sensetime.com/api/v1` | 保持原并发 |
+| `apicz` | `DeepSeek-V4.1-Flash-1017` 或 `DeepSeek-V4.1-Flash-1017-Event` 或商汤的 `deepseek-v4.1-flash-1017` | `deepseek-v4.1-flash-1017` | `https://apicz.boyuerichdata.com/v1` | 保持原并发 |
+
+SkillCome 在超算互联网（SCNet）迁移时接受表中的两种 ID 写法。请按目标量包实际开放的名称设置 `OPENAI_COMPATIBLE_MODEL`，两个角色须完全一致，不能混用带后缀与不带后缀的 ID。沿用 `SKILLCOME_RESUME_CHANNEL=scnet`，无需新开关。下方示例使用不带后缀的 ID，原有 `-Event` 命令仍可用于支持该 ID 的量包。请求和 `resume.json` 均保留实际选用的名称，不会自动改写或回退。切回 APICZ（或 DeepSeek 切回商汤）时也能识别这两种超算来源。普通同渠道续跑仍须沿用原模型 ID。
 
 沿用当前渠道续跑时，执行 `unset SKILLCOME_RESUME_CHANNEL`。空字符串、多个渠道或未知值都会报错。旧命令中的 `SKILLCOME_RESUME_SILICONFLOW=1` 已停用，请先取消旧变量并改用 `SKILLCOME_RESUME_CHANNEL=siliconflow`。可选的 `SKILLCOME_RESUME_SOURCE_CHANNEL` 用于追溯。GLM 从超算互联网切回 APICZ 时可声明 `scnet`，其余两条 GLM 路径可声明 `apicz`。
 
@@ -263,7 +265,7 @@ run_skillcome searchqa esv 42 4
   export SKILLCOME_RESUME_CHANNEL=scnet
   export SKILLCOME_RESUME_SOURCE_CHANNEL=sensetime
   export OPENAI_COMPATIBLE_BASE_URL="https://api.scnet.cn/api/llm/v1"
-  export OPENAI_COMPATIBLE_MODEL="DeepSeek-V4.1-Flash-1017-Event"
+  export OPENAI_COMPATIBLE_MODEL="DeepSeek-V4.1-Flash-1017"
   read -rsp 'SCNet API key: ' OPENAI_COMPATIBLE_API_KEY || exit 1
   echo
   export OPENAI_COMPATIBLE_API_KEY
@@ -305,7 +307,7 @@ run_skillcome searchqa esv 42 4
 
 #### GLM 从 APICZ 切换到超算互联网（SCNet）
 
-仅适用于能够调用 `GLM-5.3-Flash-Event` 且允许批量 API 调用的量包。原始目录须保留 Trace 与时间戳。迁移时保留原来的 `workers`、`analyst_workers`、数据路径、采样和编辑预算等设置。渠道变化可能影响模型输出、延迟和超时率。
+请选择支持 `GLM-5.3-Flash` 或 `GLM-5.3-Flash-Event` 且允许批量 API 调用的量包。原始目录须保留 Trace 与时间戳。迁移时保留原来的 `workers`、`analyst_workers`、数据路径、采样和编辑预算等设置。渠道变化可能影响模型输出、延迟和超时率。
 
 先按第 3 节重新定义 `run_skillcome`。以下示例使用 BIRD Original、seed 44，保留前 3 步，从第 4 步重新采样。替换旧结果目录后再运行。示例使用 `/data` 下的目录布局，其他机器请按旧 `config.json` 和本机仓库位置调整。
 
@@ -316,7 +318,7 @@ run_skillcome searchqa esv 42 4
   export SKILLCOME_RESUME_CHANNEL=scnet
   export SKILLCOME_RESUME_SOURCE_CHANNEL=apicz
   export OPENAI_COMPATIBLE_BASE_URL="https://api.scnet.cn/api/llm/v1"
-  export OPENAI_COMPATIBLE_MODEL="GLM-5.3-Flash-Event"
+  export OPENAI_COMPATIBLE_MODEL="GLM-5.3-Flash"
   read -rsp 'SCNet API key: ' OPENAI_COMPATIBLE_API_KEY || exit 1
   echo
   export OPENAI_COMPATIBLE_API_KEY

@@ -476,6 +476,36 @@ class ResumeTests(unittest.TestCase):
                 self.assertEqual(got["token_summary"], expected["token_summary"])
                 self.assertEqual(read(dst / "phase_token_usage.json"), read(old / "phase_token_usage.json"))
 
+    def test_scnet_non_event_replay(self):
+        apicz = "https://apicz.boyuerichdata.com/v1"
+        scnet = "https://api.scnet.cn/api/llm/v1"
+        sensetime = "https://token.sensetime.com/api/v1"
+        for original, plain, dest, endpoint in (
+            ("z-ai/glm-5.3-flash", "GLM-5.3-Flash", "apicz", apicz),
+            ("deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash-1017", "apicz", apicz),
+            ("deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash-1017", "sensetime", sensetime),
+        ):
+            with self.subTest(model=plain, dest=dest), patch.dict(os.environ):
+                key = plain + "-" + dest
+                old, _, expected, _ = self.train(key, target_model=original, optimizer_model=original)
+                self.separate_receipts(old)
+                parent = old
+                for channel, url, source, target, step in (
+                    ("scnet", scnet, original, plain, 4), (dest, endpoint, plain, original, 5),
+                ):
+                    with (patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL=channel,
+                                     SKILLCOME_RESUME_SOURCE_CHANNEL=dest if channel == "scnet" else "scnet"),
+                          patch.multiple(azure_openai, TARGET_ENDPOINT=url, OPTIMIZER_ENDPOINT=url,
+                                         TARGET_AUTH_MODE="openai_compatible", OPTIMIZER_AUTH_MODE="openai_compatible")):
+                        parent, _, got, _ = self.train(f"{key}-{channel}", parent.name, step,
+                                                       target_model=target, optimizer_model=target)
+                    audit = read(parent / "resume.json")[f"{channel}_migration"]
+                    for field in ("target_model", "optimizer_model"):
+                        self.assertEqual(audit["source"][field], source)
+                        self.assertEqual(audit["destination"][field], target)
+                        self.assertEqual(read(parent / "config.json")[field], target)
+                    self.assertEqual(got["token_summary"], expected["token_summary"])
+
     def test_deepseek_is_explicit_and_strict(self):
         self.check_fixed_migration("scnet", "deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash-1017-Event",
                                    "https://api.scnet.cn/api/llm/v1")
@@ -525,7 +555,19 @@ class ResumeTests(unittest.TestCase):
                     reject("target_model")
             with patch.dict(os.environ, SKILLCOME_RESUME_SOURCE_CHANNEL=destination):
                 reject("source channel")
-            reject("target_model", target_model="GLM-5.3-Flash")
+            reject("target_model", target_model="GLM-5.3-Flash-Other")
+            if destination == "scnet":
+                reject("optimizer_model", optimizer_model=target.removesuffix("-Event"))
+                reject("target_model", target_model=target + "-Event")
+                with patch.dict(os.environ):
+                    del os.environ["SKILLCOME_RESUME_CHANNEL"]
+                    reject("configuration mismatch", target_model=target.removesuffix("-Event"),
+                           optimizer_model=target.removesuffix("-Event"))
+            if source.endswith("-Event"):
+                reject("target_model", target_model=source.removesuffix("-Event"))
+                previous = dict(cfg, target_model=source, optimizer_model=source.removesuffix("-Event"))
+                with patch("skillopt.engine.resume._read", return_value=previous):
+                    reject("optimizer_model")
             reject("optimizer_model", optimizer_model="zai-org/GLM-5.3-Flash")
             with patch("skillopt.engine.resume._read", return_value=dict(cfg, target_model="unrelated")):
                 reject("target_model")

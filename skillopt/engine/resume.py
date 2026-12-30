@@ -164,6 +164,16 @@ _DEEPSEEK_DESTINATIONS = {
     "scnet": ("DeepSeek-V4.1-Flash-1017-Event", "https://api.scnet.cn/api/llm/v1"),
 }
 
+_SCNET_ALIASES = {
+    "GLM-5.3-Flash-Event": "GLM-5.3-Flash",
+    "DeepSeek-V4.1-Flash-1017-Event": "DeepSeek-V4.1-Flash-1017",
+}
+
+
+def _matches_model(channel, actual, expected):
+    # Aliases are only for route selection. Both roles must retain the exact requested ID.
+    return actual == expected or (channel == "scnet" and actual == _SCNET_ALIASES[expected])
+
 
 def _channel_migration(old, cfg, channel):
     """Allow only the selected route. Never serialize credentials or arbitrary URLs."""
@@ -171,19 +181,23 @@ def _channel_migration(old, cfg, channel):
 
     source = old.get("target_model")
     # SenseTime and APICZ serve the same DeepSeek ID. Older checkpoints omit URLs.
-    source_channels = {name for name, (model, _) in _DEEPSEEK_DESTINATIONS.items() if model == source}
+    source_channels = {name for name, (model, _) in _DEEPSEEK_DESTINATIONS.items()
+                       if _matches_model(name, source, model)}
     deepseek = bool(source_channels)
     if deepseek:
         source_channels.discard(channel)
         _check(channel in _DEEPSEEK_DESTINATIONS and bool(source_channels),
                f"unsupported {channel} migration for target_model")
-        target, endpoint = _DEEPSEEK_DESTINATIONS[channel]
+        expected, endpoint = _DEEPSEEK_DESTINATIONS[channel]
     else:
         _check(channel in _GLM_DESTINATIONS, f"unsupported {channel} migration for target_model")
         source_channel = "scnet" if channel == "apicz" else "apicz"
         source_channels = {source_channel}
-        source = _GLM_DESTINATIONS[source_channel][0]
-        target, endpoint = _GLM_DESTINATIONS[channel]
+        _check(_matches_model(source_channel, source, _GLM_DESTINATIONS[source_channel][0]),
+               f"unsupported {channel} migration for target_model")
+        expected, endpoint = _GLM_DESTINATIONS[channel]
+    target = cfg.get("target_model")
+    _check(_matches_model(channel, target, expected), f"unsupported {channel} migration for target_model")
     for role in ("target", "optimizer"):
         field = f"{role}_model"
         _check(old.get(field) == source and cfg.get(field) == target,
