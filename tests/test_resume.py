@@ -482,6 +482,7 @@ class ResumeTests(unittest.TestCase):
         sensetime = "https://token.sensetime.com/api/v1"
         for original, plain, dest, endpoint in (
             ("z-ai/glm-5.3-flash", "GLM-5.3-Flash", "apicz", apicz),
+            ("GLM-5.3-Flash-Event", "GLM-5.3-Flash", "scnet", scnet),
             ("deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash-1017", "apicz", apicz),
             ("deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash-1017", "sensetime", sensetime),
         ):
@@ -497,14 +498,44 @@ class ResumeTests(unittest.TestCase):
                                      SKILLCOME_RESUME_SOURCE_CHANNEL=dest if channel == "scnet" else "scnet"),
                           patch.multiple(azure_openai, TARGET_ENDPOINT=url, OPTIMIZER_ENDPOINT=url,
                                          TARGET_AUTH_MODE="openai_compatible", OPTIMIZER_AUTH_MODE="openai_compatible")):
-                        parent, _, got, _ = self.train(f"{key}-{channel}", parent.name, step,
+                        parent, _, got, _ = self.train(f"{key}-{channel}-{step}", parent.name, step,
                                                        target_model=target, optimizer_model=target)
                     audit = read(parent / "resume.json")[f"{channel}_migration"]
+                    self.assertEqual(audit["declared_source_channel"], dest if channel == "scnet" else "scnet")
+                    self.assertEqual(audit["destination_endpoint"], url)
                     for field in ("target_model", "optimizer_model"):
                         self.assertEqual(audit["source"][field], source)
                         self.assertEqual(audit["destination"][field], target)
                         self.assertEqual(read(parent / "config.json")[field], target)
                     self.assertEqual(got["token_summary"], expected["token_summary"])
+
+    def test_scnet_glm_switch_is_explicit_and_strict(self):
+        from skillopt.engine.resume import Rollback
+
+        plain, event = "GLM-5.3-Flash", "GLM-5.3-Flash-Event"
+        old, *_ = self.train("old", target_model=plain, optimizer_model=plain, workers=24, analyst_workers=24)
+        dst = self.root / "new"
+        cfg = dict(read(old / "config.json"), target_model=event, optimizer_model=event, out_root=str(dst))
+        os.environ.update(SKILLCOME_RESUME_FROM=str(old), SKILLCOME_RESUME_STEP="4",
+                          LLM_TRACE_DIR=str(dst / "traces"))
+
+        def reject(reason, **changes):
+            with self.assertRaisesRegex(ValueError, reason):
+                Rollback(dst).prepare({**cfg, **changes}, None, None, None, None, None)
+            self.assertFalse(dst.exists())
+
+        reject("configuration mismatch")
+        endpoint = "https://api.scnet.cn/api/llm/v1"
+        with (patch.dict(os.environ, SKILLCOME_RESUME_CHANNEL="scnet"),
+              patch.multiple(azure_openai, TARGET_ENDPOINT=endpoint, OPTIMIZER_ENDPOINT=endpoint,
+                             TARGET_AUTH_MODE="openai_compatible", OPTIMIZER_AUTH_MODE="openai_compatible")):
+            reject("unsupported scnet migration for target_model", target_model=plain, optimizer_model=plain)
+            reject("optimizer_model", optimizer_model=plain)
+            reject("workers", workers=12)
+            with patch.dict(os.environ, SKILLCOME_RESUME_SOURCE_CHANNEL="apicz"):
+                reject("source channel")
+            with patch.object(azure_openai, "TARGET_ENDPOINT", endpoint + "/wrong"):
+                reject("endpoint for target")
 
     def test_deepseek_is_explicit_and_strict(self):
         self.check_fixed_migration("scnet", "deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash-1017-Event",

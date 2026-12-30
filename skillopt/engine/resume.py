@@ -192,6 +192,11 @@ def _channel_migration(old, cfg, channel):
     else:
         _check(channel in _GLM_DESTINATIONS, f"unsupported {channel} migration for target_model")
         source_channel = "scnet" if channel == "apicz" else "apicz"
+        if channel == "scnet" and (source, cfg.get("target_model")) in (
+            ("GLM-5.3-Flash", "GLM-5.3-Flash-Event"),
+            ("GLM-5.3-Flash-Event", "GLM-5.3-Flash"),
+        ):
+            source_channel = "scnet"
         source_channels = {source_channel}
         _check(_matches_model(source_channel, source, _GLM_DESTINATIONS[source_channel][0]),
                f"unsupported {channel} migration for target_model")
